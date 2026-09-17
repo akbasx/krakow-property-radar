@@ -66,3 +66,4 @@ gmail_token.json
 # Runtime logs and scheduler lock
 logs/
 
+data/*_alert.txt
