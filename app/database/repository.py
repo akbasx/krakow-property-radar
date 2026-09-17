@@ -35,6 +35,19 @@ class ShortlistedListing:
     translated_title_tr: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ScoredInventoryListing:
+    """Detached inventory row with persisted scoring and observation metadata."""
+
+    listing: PropertyListing
+    score: int
+    tier: OpportunityTier
+    reasons: list[str]
+    cautions: list[str]
+    last_seen_at: datetime
+    origin: str
+
+
 class ListingRepository:
     """Own all SQLAlchemy access for normalized listing persistence."""
 
@@ -140,6 +153,42 @@ class ListingRepository:
                 .limit(limit)
             )
             return [self._to_shortlisted(record) for record in session.scalars(statement)]
+
+    def list_scored_inventory(self) -> list[ScoredInventoryListing]:
+        """Return all scored inventory without imposing shortlist membership."""
+
+        with self.session_factory() as session:
+            statement = (
+                select(ListingRecord)
+                .where(
+                    ListingRecord.opportunity_score.is_not(None),
+                    ListingRecord.opportunity_tier.is_not(None),
+                )
+                .order_by(
+                    ListingRecord.opportunity_score.desc(),
+                    ListingRecord.last_seen_at.desc(),
+                    ListingRecord.source,
+                    ListingRecord.source_listing_id,
+                )
+            )
+            return [
+                self._to_scored_inventory(record)
+                for record in session.scalars(statement)
+            ]
+
+    @staticmethod
+    def _to_scored_inventory(record: ListingRecord) -> ScoredInventoryListing:
+        if record.opportunity_score is None or record.opportunity_tier is None:
+            raise ValueError("Scored inventory row is missing opportunity metadata.")
+        return ScoredInventoryListing(
+            listing=record_to_listing(record),
+            score=record.opportunity_score,
+            tier=OpportunityTier(record.opportunity_tier),
+            reasons=json.loads(record.scoring_reasons or "[]"),
+            cautions=json.loads(record.scoring_cautions or "[]"),
+            last_seen_at=ensure_utc(record.last_seen_at),
+            origin=record.inventory_origin,
+        )
 
     @staticmethod
     def _to_shortlisted(record: ListingRecord) -> ShortlistedListing:

@@ -46,12 +46,16 @@ def main(argv=None):
             RecommendationSettings.from_environment(),
         )
         candidates = service.candidates(limit=args.limit, min_score=args.min_score)
-        print("Rank | Score | Tier | Type | Location | Price | Area | Rooms | "
-              "Source | Last Seen | Title")
+        print("Rank | Score | Category | Tier | Type | Location | Price | Area | "
+              "Rooms | Source | Last Seen | Title")
         for rank, candidate in enumerate(candidates, 1):
             listing = candidate.listing
-            print(f"{rank} | {candidate.opportunity.score} | {candidate.opportunity.tier} | "
-                  f"{listing.property_type} | {listing.city} | {listing.price_pln:,} PLN | "
+            location = ", ".join(
+                part for part in (listing.district, listing.city) if part
+            )
+            print(f"{rank} | {candidate.opportunity.score} | {candidate.category} | "
+                  f"{candidate.opportunity.tier} | "
+                  f"{listing.property_type} | {location} | {listing.price_pln:,} PLN | "
                   f"{listing.area_m2:g} m² | {listing.rooms} | {listing.source} | "
                   f"{candidate.last_seen.isoformat()} | {listing.title}")
             if candidate.translated_title_tr:

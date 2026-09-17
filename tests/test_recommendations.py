@@ -13,7 +13,17 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.database.models import RecommendationRecord
 from app.monitoring.backfill import backfill
 from app.recommendations.formatter import format_recommendation
-from app.recommendations.service import RecommendationService
+from app.recommendations.service import (
+    RecommendationCategory,
+    RecommendationService,
+    RecommendationSettings,
+)
+from app.scoring import (
+    DEFAULT_SHORTLIST_THRESHOLD,
+    OpportunityScore,
+    OpportunityTier,
+    tier_for_score,
+)
 from app.sources import MockSourceAdapter
 
 
@@ -49,9 +59,118 @@ def test_ranking_recency_rejection_and_limit(components):
             observed_at=now - timedelta(days=age),
         )
     candidates = service.candidates(now=now)
-    assert [c.listing.source_listing_id for c in candidates] == ["best", "tie"]
+    assert [c.listing.source_listing_id for c in candidates] == ["best", "normal"]
     assert len(service.candidates(limit=1, now=now)) == 1
-    assert all(c.opportunity.score >= 65 for c in candidates)
+    assert candidates[0].category is RecommendationCategory.ABSOLUTE
+    assert candidates[1].category is RecommendationCategory.BEST_AVAILABLE
+
+
+def test_absolute_then_best_available_fill_and_floor(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    scores = {"absolute": 70, "relative": 30, "below": 29}
+    for identity in scores:
+        repository.upsert_observation(
+            listing(
+                source_listing_id=identity,
+                district=identity,
+                title=identity.title(),
+            ),
+            observed_at=now,
+        )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            scores[value.source_listing_id],
+            tier_for_score(scores[value.source_listing_id]),
+            [f"Reason for {value.source_listing_id}"],
+            [],
+        )
+    )
+
+    candidates = service.candidates(limit=5, now=now)
+
+    assert [candidate.listing.source_listing_id for candidate in candidates] == [
+        "absolute",
+        "relative",
+    ]
+    assert [candidate.category for candidate in candidates] == [
+        RecommendationCategory.ABSOLUTE,
+        RecommendationCategory.BEST_AVAILABLE,
+    ]
+    assert candidates[1].opportunity.tier is OpportunityTier.NORMAL
+    assert candidates[1].inventory_rank == 2
+    assert candidates[1].inventory_total == 3
+    assert DEFAULT_SHORTLIST_THRESHOLD == 65
+
+
+def test_best_available_delivery_is_deduplicated_and_formatted(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    value = listing(source_listing_id="relative", district="Ruczaj")
+    repository.upsert_observation(value, observed_at=now)
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            42,
+            OpportunityTier.NORMAL,
+            ["Factual reason"],
+            ["Parking information unknown"],
+        )
+    )
+    candidate = service.candidates(now=now)[0]
+
+    text = format_recommendation(candidate)
+    assert "Best available candidate" in text
+    assert "Highly recommended" not in text
+    assert "Worth reviewing" not in text
+    assert "Ranked #1 of 1 recently seen listings" in text
+    messages = []
+    service.send([candidate], SimpleNamespace(send_message=messages.append))
+    assert len(messages) == 1
+    assert service.candidates(now=now) == []
+    with repository.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(RecommendationRecord)) == 1
+
+
+def test_near_duplicate_suppression_does_not_merge_inventory(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity, title in (("first", "First title"), ("second", "Second title")):
+        repository.upsert_observation(
+            listing(source_listing_id=identity, title=title, district="Dębniki"),
+            observed_at=now,
+        )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            41, OpportunityTier.NORMAL, [], []
+        )
+    )
+
+    candidates = service.candidates(now=now)
+
+    assert len(repository.list_listings()) == 2
+    assert len(candidates) == 1
+    assert candidates[0].listing.source_listing_id == "first"
+
+
+def test_same_price_unrelated_locations_are_not_near_duplicates(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity, description in (("first", "Tyniec"), ("second", "Skotniki")):
+        repository.upsert_observation(
+            listing(
+                source_listing_id=identity,
+                district="Dębniki",
+                description=description,
+            ),
+            observed_at=now,
+        )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            41, OpportunityTier.NORMAL, [], []
+        )
+    )
+
+    assert len(service.candidates(now=now)) == 2
 
 
 @pytest.mark.parametrize("change", ["price", "score", "tier", "feature", "cooldown", "small"])
@@ -106,11 +225,26 @@ def test_cached_translation_preview_and_outside_caution(components):
     repository.upsert_observation(value)
     repository.save_title_translation(value.source, value.source_listing_id,
                                       value.title, "Ev <bahçe>")
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            42,
+            OpportunityTier.NORMAL,
+            ["Useful factual property detail"],
+            ["Outside Kraków — value advantage not yet verified"],
+        )
+    )
     candidate = service.candidates()[0]
     text = format_recommendation(candidate)
     assert "🇹🇷 Ev &lt;bahçe&gt;" in text
     assert "Outside Kraków — distance/value verification required" in text
     assert "CHECK THIS PROPERTY" in text
+    assert candidate.category is RecommendationCategory.BEST_AVAILABLE
+
+
+def test_best_available_floor_loads_from_environment(monkeypatch):
+    monkeypatch.setenv("TOP_PICKS_BEST_AVAILABLE_MIN_SCORE", "37")
+
+    assert RecommendationSettings.from_environment().best_available_min_score == 37
 
 
 def message(identity, day, price):

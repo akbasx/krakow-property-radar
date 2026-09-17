@@ -2,8 +2,11 @@
 
 import json
 import os
-from dataclasses import dataclass
+import re
+import unicodedata
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 
 from dotenv import load_dotenv
 from sqlalchemy import select
@@ -12,7 +15,14 @@ from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import ListingRecord, RecommendationRecord
 from app.filters import FilterDecision, HardFilterEngine
 from app.models.property_listing import PropertyListing
-from app.scoring import OpportunityScore, OpportunityScorer
+from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
+
+
+class RecommendationCategory(StrEnum):
+    """Recommendation context, separate from the absolute opportunity tier."""
+
+    ABSOLUTE = "ABSOLUTE"
+    BEST_AVAILABLE = "BEST_AVAILABLE"
 
 
 @dataclass(frozen=True)
@@ -20,18 +30,33 @@ class RecommendationSettings:
     max_age_days: int = 30
     resend_score_delta: int = 10
     cooldown_days: int = 14
+    best_available_min_score: int = 30
 
     @classmethod
     def from_environment(cls):
         load_dotenv(override=False)
-        values = [int(os.getenv(name, default)) for name, default in (
-            ("TOP_PICKS_MAX_AGE_DAYS", "30"),
-            ("TOP_PICKS_RESEND_SCORE_DELTA", "10"),
-            ("TOP_PICKS_COOLDOWN_DAYS", "14"),
-        )]
-        if any(value <= 0 for value in values):
+        settings = cls(
+            max_age_days=int(os.getenv("TOP_PICKS_MAX_AGE_DAYS", "30")),
+            resend_score_delta=int(os.getenv("TOP_PICKS_RESEND_SCORE_DELTA", "10")),
+            cooldown_days=int(os.getenv("TOP_PICKS_COOLDOWN_DAYS", "14")),
+            best_available_min_score=int(
+                os.getenv("TOP_PICKS_BEST_AVAILABLE_MIN_SCORE", "30")
+            ),
+        )
+        if any(
+            value <= 0
+            for value in (
+                settings.max_age_days,
+                settings.resend_score_delta,
+                settings.cooldown_days,
+            )
+        ):
             raise ValueError("Top Picks settings must be positive integers.")
-        return cls(*values)
+        if not 0 <= settings.best_available_min_score < DEFAULT_SHORTLIST_THRESHOLD:
+            raise ValueError(
+                "TOP_PICKS_BEST_AVAILABLE_MIN_SCORE must be between 0 and 64."
+            )
+        return settings
 
 
 @dataclass(frozen=True)
@@ -41,23 +66,31 @@ class Candidate:
     decision: FilterDecision
     last_seen: datetime
     translated_title_tr: str | None = None
+    category: RecommendationCategory = RecommendationCategory.ABSOLUTE
+    inventory_rank: int = 0
+    inventory_total: int = 0
 
 
 def features(listing):
-    return [name for name in ("has_parking", "has_garden", "has_terrace", "has_balcony")
-            if getattr(listing, name) is True]
+    return [
+        name
+        for name in ("has_parking", "has_garden", "has_terrace", "has_balcony")
+        if getattr(listing, name) is True
+    ]
 
 
 class RecommendationService:
     def __init__(self, repository, profile, settings=None):
         self.repository = repository
+        self.profile = profile
         self.filter = HardFilterEngine(profile)
         self.scorer = OpportunityScorer(profile)
         self.settings = settings or RecommendationSettings()
 
     def candidates(self, *, limit=5, min_score=65, now=None):
         now = now or datetime.now(UTC)
-        candidates = []
+        ranked = []
+        previous_by_identity = {}
         with self.repository.session_factory() as session:
             for record in session.scalars(select(ListingRecord)):
                 last_seen = ensure_utc(record.last_seen_at)
@@ -67,40 +100,128 @@ class RecommendationService:
                 filtered = self.filter.evaluate(listing)
                 if filtered.decision is FilterDecision.REJECT:
                     continue
-                score = self.scorer.score(listing, filtered)
-                if score.score < max(65, min_score):
-                    continue
-                candidate = Candidate(
-                    listing, score, filtered.decision, last_seen,
-                    record.translated_title_tr
-                    if record.translation_source_title == listing.title else None,
+                opportunity = self.scorer.score(listing, filtered)
+                category = self._category(opportunity.score, min_score)
+                ranked.append(
+                    Candidate(
+                        listing,
+                        opportunity,
+                        filtered.decision,
+                        last_seen,
+                        record.translated_title_tr
+                        if record.translation_source_title == listing.title
+                        else None,
+                        category or RecommendationCategory.BEST_AVAILABLE,
+                    )
                 )
-                previous = session.scalar(select(RecommendationRecord).where(
-                    RecommendationRecord.listing_id == record.id
-                ).order_by(RecommendationRecord.recommended_at.desc(),
-                           RecommendationRecord.id.desc()).limit(1))
-                if previous is None or self.improved(candidate, previous, now):
-                    candidates.append(candidate)
-        candidates.sort(key=lambda c: (
-            -c.opportunity.score, c.decision is not FilterDecision.MATCH,
-            -len(features(c.listing)), -c.last_seen.timestamp(),
-            c.listing.source, c.listing.source_listing_id,
-        ))
-        return candidates[:limit]
+                previous_by_identity[(listing.source, listing.source_listing_id)] = (
+                    session.scalar(
+                        select(RecommendationRecord)
+                        .where(RecommendationRecord.listing_id == record.id)
+                        .order_by(
+                            RecommendationRecord.recommended_at.desc(),
+                            RecommendationRecord.id.desc(),
+                        )
+                        .limit(1)
+                    )
+                )
 
-    def improved(self, candidate, previous, now):
+        ranked.sort(key=self._ranking_key)
+        total = len(ranked)
+        eligible = []
+        for rank, candidate in enumerate(ranked, 1):
+            category = self._category(candidate.opportunity.score, min_score)
+            if category is None:
+                continue
+            candidate = replace(
+                candidate,
+                category=category,
+                inventory_rank=rank,
+                inventory_total=total,
+            )
+            previous = previous_by_identity[
+                (candidate.listing.source, candidate.listing.source_listing_id)
+            ]
+            if previous is None or self.improved(candidate, previous, now):
+                eligible.append(candidate)
+
+        absolute = [
+            candidate
+            for candidate in eligible
+            if candidate.category is RecommendationCategory.ABSOLUTE
+        ]
+        relative = [
+            candidate
+            for candidate in eligible
+            if candidate.category is RecommendationCategory.BEST_AVAILABLE
+        ]
+        return self._suppress_near_duplicates(absolute + relative, limit)
+
+    def _category(self, score, min_score):
+        if score >= max(DEFAULT_SHORTLIST_THRESHOLD, min_score):
+            return RecommendationCategory.ABSOLUTE
+        if self.settings.best_available_min_score <= score < DEFAULT_SHORTLIST_THRESHOLD:
+            return RecommendationCategory.BEST_AVAILABLE
+        return None
+
+    def _ranking_key(self, candidate):
+        listing = candidate.listing
+        in_city = listing.city.casefold() == self.profile.location.city.casefold()
+        location_values = {
+            value.casefold()
+            for value in (listing.district, listing.neighbourhood)
+            if value
+        }
+        preferred = any(
+            area.casefold() in location_values for area in self.profile.preferred_areas
+        )
         return (
-            candidate.listing.price_pln < previous.price_pln
-            or candidate.opportunity.score >= previous.score + self.settings.resend_score_delta
-            or (candidate.opportunity.score >= 80 and previous.score < 80)
-            or bool(set(features(candidate.listing)) - set(json.loads(previous.features)))
-            or (candidate.opportunity.score >= 80 and
-                now - ensure_utc(previous.recommended_at) >=
-                timedelta(days=self.settings.cooldown_days))
+            -candidate.opportunity.score,
+            candidate.decision is not FilterDecision.MATCH,
+            not in_city,
+            not preferred,
+            -candidate.last_seen.timestamp(),
+            listing.source,
+            listing.source_listing_id,
         )
 
-    def record_delivery(self, listing, opportunity, *, now=None):
-        if opportunity is None or not opportunity.shortlisted:
+    @staticmethod
+    def _suppress_near_duplicates(candidates, limit):
+        selected = []
+        fingerprints = set()
+        for candidate in candidates:
+            fingerprint = _recommendation_fingerprint(candidate.listing)
+            if fingerprint in fingerprints:
+                continue
+            fingerprints.add(fingerprint)
+            selected.append(candidate)
+            if len(selected) == limit:
+                break
+        return selected
+
+    def improved(self, candidate, previous, now):
+        cooldown_applies = (
+            candidate.category is RecommendationCategory.BEST_AVAILABLE
+            or candidate.opportunity.score >= 80
+        )
+        return (
+            candidate.listing.price_pln < previous.price_pln
+            or candidate.opportunity.score
+            >= previous.score + self.settings.resend_score_delta
+            or (candidate.opportunity.score >= 80 and previous.score < 80)
+            or bool(set(features(candidate.listing)) - set(json.loads(previous.features)))
+            or (
+                cooldown_applies
+                and now - ensure_utc(previous.recommended_at)
+                >= timedelta(days=self.settings.cooldown_days)
+            )
+        )
+
+    def record_delivery(self, listing, opportunity, *, category=None, now=None):
+        category = category or RecommendationCategory.ABSOLUTE
+        if opportunity is None or (
+            category is RecommendationCategory.ABSOLUTE and not opportunity.shortlisted
+        ):
             return
         with self.repository.session_factory.begin() as session:
             record = self.repository._find_record(
@@ -108,11 +229,16 @@ class RecommendationService:
             )
             if record is None:
                 raise LookupError("Recommendation requires a persisted listing.")
-            session.add(RecommendationRecord(
-                listing_id=record.id, recommended_at=now or datetime.now(UTC),
-                score=opportunity.score, tier=opportunity.tier.value,
-                price_pln=listing.price_pln, features=json.dumps(features(listing)),
-            ))
+            session.add(
+                RecommendationRecord(
+                    listing_id=record.id,
+                    recommended_at=now or datetime.now(UTC),
+                    score=opportunity.score,
+                    tier=opportunity.tier.value,
+                    price_pln=listing.price_pln,
+                    features=json.dumps(features(listing)),
+                )
+            )
 
     def send(self, candidates, sender, *, translation=None):
         from app.recommendations.formatter import format_recommendation
@@ -123,6 +249,36 @@ class RecommendationService:
             if title is None and translation is not None:
                 title = translation.get_or_translate(candidate.listing)
             sender.send_message(format_recommendation(candidate, title))
-            self.record_delivery(candidate.listing, candidate.opportunity)
+            self.record_delivery(
+                candidate.listing,
+                candidate.opportunity,
+                category=candidate.category,
+            )
             sent += 1
         return sent
+
+
+def _recommendation_fingerprint(listing):
+    location = tuple(
+        _normalized(value)
+        for value in (
+            listing.street,
+            listing.neighbourhood,
+            listing.district,
+            listing.city,
+            listing.description,
+        )
+        if value
+    )
+    return (
+        listing.property_type.value,
+        location,
+        listing.price_pln,
+        round(listing.area_m2, 2),
+        listing.rooms,
+    )
+
+
+def _normalized(value):
+    value = unicodedata.normalize("NFKD", value.casefold())
+    return re.sub(r"[^a-z0-9]+", " ", value).strip()

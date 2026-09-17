@@ -200,10 +200,20 @@ Price history before an already persisted latest observation is not reconstructe
 existing price history and translations are preserved. Backfill creates no notification
 events, recommendation records, Telegram messages, or DeepL requests.
 
-Top Picks re-evaluates current hard filters and the existing opportunity scorer, requires
-score >=65 and recent last-seen evidence, and ranks by score, MATCH before REVIEW,
-confirmed features, recency, and source identity. This is known/recently seen inventory,
-not proof of current portal availability. Stale listings remain stored. Historical
+Top Picks re-evaluates current hard filters and the existing opportunity scorer. Absolute
+recommendations still require score >=65. If fewer than the requested limit qualify,
+BEST_AVAILABLE may fill remaining positions from recent, non-rejected listings at or
+above its configured floor. This relative category means only “one of the strongest
+currently known candidates given the available data”; it is not a bargain, market-value,
+or investment claim. The absolute score and tier thresholds are unchanged.
+
+Ranking keeps opportunity score primary, then uses MATCH before REVIEW, Kraków before
+outside-city listings, known preferred districts, recency, and source identity as
+tie-breakers. Conservative recommendation-level fingerprints prevent nearly identical
+property facts and locations from appearing side by side, without merging their database
+records or canonical portal identities. Relative rank refers only to recent, non-rejected
+local inventory. This is known/recently seen inventory, not proof of current portal
+availability. Stale listings remain stored. Historical
 poll-time last-seen values from before this feature remain as recorded; new Gmail
 observations use email timestamps so rereading an old message does not refresh recency.
 
@@ -213,12 +223,15 @@ Optional environment settings (positive integers):
 TOP_PICKS_MAX_AGE_DAYS=30
 TOP_PICKS_RESEND_SCORE_DELTA=10
 TOP_PICKS_COOLDOWN_DAYS=14
+TOP_PICKS_BEST_AVAILABLE_MIN_SCORE=30
 ```
 
 Preview is read-only and never calls Telegram or DeepL. It excludes already delivered
 candidates until price decreases, score rises by the configured delta, the tier upgrades
-to HIGHLY_RECOMMENDED, a useful feature becomes confirmed, or the cooldown expires
-while the score remains >=80. Cautions and cached Turkish titles are retained.
+to HIGHLY_RECOMMENDED, a useful feature becomes confirmed, or an applicable cooldown
+expires. BEST_AVAILABLE deliveries use the same history and become cooldown-eligible;
+absolute cooldown behavior remains restricted to scores >=80. Cautions and cached
+Turkish titles are retained.
 
 Explicit delivery, when desired:
 
