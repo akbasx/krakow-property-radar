@@ -56,4 +56,6 @@ $RECYCLE.BIN/
 
 # Local OAuth secrets
 secrets/
+gmail_credentials.json
+gmail_token.json
 

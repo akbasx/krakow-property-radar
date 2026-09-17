@@ -20,6 +20,7 @@ The project currently provides its shared validated data models and YAML search 
 - `app/database/`: SQLite persistence and price history
 - `app/scheduler/`: recurring monitoring jobs
 - `app/telegram/`: Telegram notifications
+- `app/gmail/`: read-only Gmail OAuth, normalization, and email ingestion
 - `config/`: non-secret project configuration
 - `tests/`: automated tests
 
@@ -65,6 +66,31 @@ Preview both supported alert formats locally with no credentials and no network 
 ```
 
 Future live delivery requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Store them in local environment variables or `.env`; never commit `.env`. Live connectivity is an explicit manual action through `python -m app.telegram.test_connection` and never runs automatically.
+
+## Gmail alert ingestion
+
+The email foundation uses the official Gmail API with an OAuth Desktop App and exactly the `gmail.readonly` scope. OAuth client credentials belong at `secrets/gmail_credentials.json`; the reusable user token is stored at `secrets/gmail_token.json`. The entire `secrets/` directory and fallback root-level Gmail credential/token filenames are ignored by Git.
+
+The email processing boundary is:
+
+```text
+Gmail API
+    -> NormalizedEmail
+    -> independent portal email parser
+    -> PropertyListing
+    -> hard filtering / persistence / Telegram
+```
+
+No portal-specific email parser is implemented yet. Gmail access never marks messages as read, changes labels, archives, deletes, or sends mail.
+
+Run the explicit connection check or a limited metadata-only search with:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.gmail.test_connection
+.\.venv\Scripts\python.exe -m app.gmail.preview --query "newer_than:7d" --max-results 5
+```
+
+Both commands may start OAuth and access Gmail, so they run only when invoked manually. The preview prints sender, subject, date, and message ID—not message bodies or tokens.
 
 ## Local development setup
 
