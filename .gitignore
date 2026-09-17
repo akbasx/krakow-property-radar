@@ -53,3 +53,7 @@ Thumbs.db:encryptable
 Desktop.ini
 $RECYCLE.BIN/
 *.lnk
+
+# Local OAuth secrets
+secrets/
+
