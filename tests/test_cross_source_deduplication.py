@@ -12,7 +12,9 @@ from app.deduplication import (
     ClusterService,
     ListingSnapshot,
     MatchType,
+    PossibleDuplicateCandidate,
     compare_listings,
+    find_possible_duplicates,
     select_representative,
 )
 from app.events import ListingEventType, detect_listing_event
@@ -308,3 +310,88 @@ def test_schema_is_additive_and_source_records_remain_independent(tmp_path) -> N
         assert session.scalar(select(func.count()).select_from(PropertyCluster)) == 1
         assert session.scalar(select(func.count()).select_from(PropertyClusterMember)) == 2
     engine.dispose()
+
+
+def snapshot(database_id, value):
+    return ListingSnapshot(database_id, value, NOW)
+
+
+def test_possible_candidate_discovery_is_cross_source_and_deduplicated() -> None:
+    first = listing(floor=None, construction_year=None, district=None)
+    second = counterpart(floor=None, construction_year=None, district=None)
+    candidates = find_possible_duplicates([snapshot(1, first), snapshot(2, second)])
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert isinstance(candidate, PossibleDuplicateCandidate)
+    assert candidate.assessment.match_type is MatchType.POSSIBLE
+    assert (candidate.listing_a.database_id, candidate.listing_b.database_id) == (1, 2)
+
+
+def test_possible_discovery_excludes_same_source_no_match_and_auto_clusterable() -> None:
+    first = listing(floor=None, construction_year=None, district=None)
+    same_source = first.model_copy(update={"source_listing_id": "other"})
+    conflict = counterpart(city="Skawina", floor=None, construction_year=None)
+    candidates = find_possible_duplicates(
+        [
+            snapshot(1, first),
+            snapshot(2, same_source),
+            snapshot(3, conflict),
+        ]
+    )
+    assert candidates == []
+    probable = counterpart(floor=1)
+    assert find_possible_duplicates(
+        [snapshot(1, listing(floor=1)), snapshot(2, probable)]
+    ) == []
+
+
+def test_possible_discovery_excludes_same_confirmed_cluster_but_not_different_ones() -> None:
+    first = listing(floor=None, construction_year=None, district=None)
+    second = counterpart(floor=None, construction_year=None, district=None)
+    snapshots = [snapshot(1, first), snapshot(2, second)]
+    assert find_possible_duplicates(snapshots, cluster_ids_by_listing_id={1: 7, 2: 7}) == []
+    candidates = find_possible_duplicates(
+        snapshots, cluster_ids_by_listing_id={1: 7, 2: 8}
+    )
+    assert len(candidates) == 1
+    assert candidates[0].listing_a_cluster_id == 7
+    assert candidates[0].listing_b_cluster_id == 8
+
+
+def test_possible_discovery_orders_by_score_and_filters_listing_and_minimum() -> None:
+    high_a = listing(
+        source="high_a", floor=None, construction_year=None, district=None
+    )
+    high_b = counterpart(
+        source="high_b", floor=None, construction_year=None, district=None
+    )
+    low_a = listing(
+        source="low_a",
+        city="Wieliczka",
+        floor=None,
+        construction_year=None,
+        district=None,
+    )
+    low_b = counterpart(
+        source="low_b",
+        city="Wieliczka",
+        price_pln=850_410,
+        floor=None,
+        construction_year=None,
+        district=None,
+    )
+    candidates = find_possible_duplicates(
+        [
+            snapshot(1, high_a),
+            snapshot(2, high_b),
+            snapshot(3, low_a),
+            snapshot(4, low_b),
+        ]
+    )
+    assert [item.assessment.score for item in candidates] == [75, 71]
+    assert len(find_possible_duplicates(
+        [snapshot(1, high_a), snapshot(2, high_b)], listing_id=1
+    )) == 1
+    assert not find_possible_duplicates(
+        [snapshot(1, high_a), snapshot(2, high_b)], min_score=76
+    )

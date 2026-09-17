@@ -3,6 +3,7 @@
 import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -53,6 +54,17 @@ class ClusterAssignment:
     cluster_id: int
     cross_source_duplicate: bool
     assessment: DuplicateAssessment
+
+
+@dataclass(frozen=True, slots=True)
+class PossibleDuplicateCandidate:
+    """A read-only review candidate, deliberately separate from a cluster."""
+
+    listing_a: ListingSnapshot
+    listing_b: ListingSnapshot
+    assessment: DuplicateAssessment
+    listing_a_cluster_id: int | None
+    listing_b_cluster_id: int | None
 
 
 def normalize_text(value: str) -> str:
@@ -159,6 +171,72 @@ def _normalize_street(value: str) -> str:
     """Normalize a street while ignoring the common Polish ``ul.`` prefix."""
 
     return re.sub(r"^ul\s+", "", normalize_text(value))
+
+
+def find_possible_duplicates(
+    listings: list[ListingSnapshot],
+    *,
+    cluster_ids_by_listing_id: Mapping[int, int] | None = None,
+    listing_id: int | None = None,
+    min_score: int = 0,
+) -> list[PossibleDuplicateCandidate]:
+    """Return review-only POSSIBLE pairs from a coarse, deterministic prefilter."""
+
+    cluster_ids_by_listing_id = cluster_ids_by_listing_id or {}
+    candidates: list[PossibleDuplicateCandidate] = []
+    ordered = sorted(listings, key=lambda item: item.database_id)
+    for index, first in enumerate(ordered):
+        for second in ordered[index + 1:]:
+            if listing_id is not None and listing_id not in {
+                first.database_id,
+                second.database_id,
+            }:
+                continue
+            if not _is_possible_prefilter_match(first.listing, second.listing):
+                continue
+            first_cluster_id = cluster_ids_by_listing_id.get(first.database_id)
+            second_cluster_id = cluster_ids_by_listing_id.get(second.database_id)
+            if first_cluster_id is not None and first_cluster_id == second_cluster_id:
+                continue
+            assessment = compare_listings(first.listing, second.listing)
+            if (
+                assessment.match_type is MatchType.POSSIBLE
+                and assessment.score >= min_score
+            ):
+                candidates.append(
+                    PossibleDuplicateCandidate(
+                        first,
+                        second,
+                        assessment,
+                        first_cluster_id,
+                        second_cluster_id,
+                    )
+                )
+    return sorted(
+        candidates,
+        key=lambda item: (
+            -item.assessment.score,
+            -len(item.assessment.positive_evidence),
+            len(item.assessment.conflicts),
+            item.listing_a.database_id,
+            item.listing_b.database_id,
+        ),
+    )
+
+
+def _is_possible_prefilter_match(a: PropertyListing, b: PropertyListing) -> bool:
+    """Avoid full comparison for records that cannot become useful review pairs."""
+
+    if a.source == b.source:
+        return False
+    if a.property_type is not b.property_type:
+        return False
+    if normalize_text(a.city) != normalize_text(b.city):
+        return False
+    if a.rooms != b.rooms or abs(a.area_m2 - b.area_m2) > AREA_TOLERANCE_M2:
+        return False
+    price_delta = abs(a.price_pln - b.price_pln) / max(a.price_pln, b.price_pln)
+    return price_delta <= 0.03
 
 
 def completeness_score(listing: PropertyListing) -> int:

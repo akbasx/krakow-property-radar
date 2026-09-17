@@ -6,7 +6,9 @@ from app.deduplication.cross_source import (
     DuplicateAssessment,
     ListingSnapshot,
     MatchType,
+    PossibleDuplicateCandidate,
     compare_listings,
+    find_possible_duplicates,
     select_representative,
 )
 
@@ -16,6 +18,8 @@ __all__ = [
     "DuplicateAssessment",
     "ListingSnapshot",
     "MatchType",
+    "PossibleDuplicateCandidate",
     "compare_listings",
+    "find_possible_duplicates",
     "select_representative",
 ]

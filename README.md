@@ -286,7 +286,8 @@ records only when structured evidence strongly indicates the same physical prope
 Property type, city, area, and room conflicts prevent matching; price or area alone is
 never sufficient. Unknown data is not treated as contradictory data. Probable matches
 require an additional strong signal such as floor, construction year, district, street,
-or exact price agreement.
+or another independently matching normalized property detail. Exact price is supporting
+evidence only: nearby new-build units can share price, area, rooms, city, and type.
 
 For live ingestion, a second source record that unambiguously joins an existing property
 cluster does not produce another `NEW` alert. A later real `PRICE_DROP` for that source
@@ -313,6 +314,24 @@ The clustering result is probabilistic, not proof that two advertisements descri
 same property. Review the recorded match type, score, and evidence when auditing a
 cluster. The rebuild changes only derived cluster membership and never merges or deletes
 listing rows, creates listing events, or sends notifications.
+
+`POSSIBLE` pairs are deliberately not confirmed clusters. They are read-only review
+candidates that have useful structured similarity but lack sufficient independent
+identity evidence. They never affect Telegram notifications, Top Picks, benchmark
+samples, representative selection, or automatic cluster membership.
+
+Inspect them locally with:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --possible
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --possible --limit 20 --min-score 60
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --possible --listing-id 46
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --possible --json
+```
+
+The output calls its numeric value a similarity score, not a probability. It is computed
+on demand from the existing matcher and is read-only; it neither persists candidate pairs
+nor applies a cluster rebuild.
 
 ## Known inventory market benchmark
 
