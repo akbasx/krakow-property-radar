@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from app.database.models import Base
@@ -23,4 +23,24 @@ def initialize_database(engine: Engine) -> None:
     if url.drivername.startswith("sqlite") and url.database not in {None, ":memory:"}:
         Path(url.database).parent.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(engine)
+    _add_missing_listing_columns(engine)
 
+
+def _add_missing_listing_columns(engine: Engine) -> None:
+    """Apply the additive SQLite migration used by existing local databases."""
+
+    if engine.dialect.name != "sqlite" or "listings" not in inspect(engine).get_table_names():
+        return
+    existing = {column["name"] for column in inspect(engine).get_columns("listings")}
+    additions = {
+        "opportunity_score": "INTEGER",
+        "opportunity_tier": "VARCHAR(30)",
+        "is_shortlisted": "BOOLEAN",
+        "scoring_reasons": "TEXT",
+        "scoring_cautions": "TEXT",
+        "opportunity_scored_at": "DATETIME",
+    }
+    with engine.begin() as connection:
+        for name, sql_type in additions.items():
+            if name not in existing:
+                connection.execute(text(f"ALTER TABLE listings ADD COLUMN {name} {sql_type}"))

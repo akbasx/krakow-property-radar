@@ -62,3 +62,6 @@ gmail_token.json
 # Local email diagnostics
 *_email.txt
 
+# Runtime logs and scheduler lock
+logs/
+

@@ -99,6 +99,34 @@ def test_new_match_and_review_notify(
     assert len(sender.messages) == 2
 
 
+def test_runner_counts_shortlist_tiers(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    _, listing_repository = repository
+    high = listing_factory(
+        source_listing_id="high",
+        price_pln=550_000,
+        area_m2=95.0,
+        district="Dębniki",
+        construction_year=2022,
+        condition="modern",
+        has_garden=True,
+        has_terrace=True,
+    )
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(high)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(FakeTelegramSender()),
+        dry_run=False,
+    )
+    assert summary.shortlisted == 1
+    assert summary.highly_recommended == 1
+    assert summary.worth_reviewing == 0
+
+
 def test_repeated_listing_is_unchanged_without_duplicate_send(
     repository: tuple[Engine, ListingRepository],
     filter_engine: HardFilterEngine,

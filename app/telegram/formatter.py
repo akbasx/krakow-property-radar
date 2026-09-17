@@ -7,6 +7,7 @@ from app.events.models import ListingEventType
 from app.filters.hard_filter import FilterDecision
 from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
+from app.scoring import OpportunityTier
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -52,6 +53,9 @@ class TelegramMessageFormatter:
         optional_features = self._optional_features(listing)
         if optional_features:
             sections.append(optional_features)
+        shortlist_section = self._shortlist_section(result)
+        if shortlist_section:
+            sections.append(shortlist_section)
         review_section = self._review_section(result)
         if review_section:
             sections.append(review_section)
@@ -60,6 +64,21 @@ class TelegramMessageFormatter:
             f"Source: {escape(_source_name(listing.source))}"
         )
         return "\n\n".join(sections)
+
+    @staticmethod
+    def _shortlist_section(result: MonitoringResult) -> str:
+        opportunity = result.opportunity_score
+        if opportunity is None or not opportunity.shortlisted:
+            return ""
+        if opportunity.tier is OpportunityTier.HIGHLY_RECOMMENDED:
+            badge = "⭐ Highly recommended"
+        else:
+            badge = "👍 Worth reviewing"
+        lines = [badge, f"Opportunity score: {opportunity.score}/100"]
+        if opportunity.reasons:
+            lines.extend(["", "Why it stands out"])
+            lines.extend(f"• {escape(reason)}" for reason in opportunity.reasons[:3])
+        return "\n".join(lines)
 
     @staticmethod
     def _location(listing: PropertyListing) -> str:

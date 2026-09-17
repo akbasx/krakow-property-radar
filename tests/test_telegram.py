@@ -13,6 +13,7 @@ from app.events import ListingEventType, detect_listing_event
 from app.filters import FilterDecision, FilterResult
 from app.models.property_listing import PropertyListing
 from app.monitoring import MonitoringResult
+from app.scoring import OpportunityScore, OpportunityTier
 from app.sources import MockSourceAdapter
 from app.telegram import (
     NotificationPolicy,
@@ -45,10 +46,11 @@ def monitoring_result(
     previous: PropertyListing | None = None,
     without_event: bool = False,
     reasons: list[str] | None = None,
+    opportunity: OpportunityScore | None = None,
 ) -> MonitoringResult:
     filter_result = FilterResult(decision, current, reasons or [])
     event = None if without_event else detect_listing_event(current, previous)
-    return MonitoringResult(current, filter_result, event, without_event, None)
+    return MonitoringResult(current, filter_result, event, without_event, None, opportunity)
 
 
 def test_settings_load_valid_environment() -> None:
@@ -228,6 +230,39 @@ def test_match_message_has_no_review_section(
 
     assert "🏠 NEW • MATCH" in message
     assert "Review reasons" not in message
+
+
+def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    opportunity = OpportunityScore(
+        84,
+        OpportunityTier.HIGHLY_RECOMMENDED,
+        ["Parking confirmed", "Garden confirmed", "Preferred Kraków area", "Built in 2020"],
+        [],
+    )
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(), opportunity=opportunity)
+    )
+    assert "⭐ Highly recommended" in message
+    assert "Opportunity score: 84/100" in message
+    assert "• Parking confirmed" in message
+    assert "• Built in 2020" not in message
+
+
+def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    worth = OpportunityScore(72, OpportunityTier.WORTH_REVIEWING, ["Parking confirmed"], [])
+    normal = OpportunityScore(64, OpportunityTier.NORMAL, ["Parking confirmed"], [])
+    assert "👍 Worth reviewing" in TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(), opportunity=worth)
+    )
+    normal_message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(), opportunity=normal)
+    )
+    assert "Opportunity score" not in normal_message
+    assert "Highly recommended" not in normal_message
 
 
 def test_formatter_escapes_listing_text_and_link_attributes(

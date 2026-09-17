@@ -4,7 +4,7 @@ A local Python project for monitoring property listings from Polish real-estate 
 
 ## Current status
 
-The project currently provides its shared validated data models and YAML search profile. Scraping, portal adapters, business logic, persistence, scheduling, and Telegram integration have not been implemented.
+The project has a working Gmail alert pipeline with normalization, hard filtering, profile-relative opportunity scoring, SQLite persistence, event detection, and Telegram notifications. It uses received alert emails and does not scrape portals.
 
 ## Planned architecture
 
@@ -53,12 +53,37 @@ The planned processing flow is:
 Ingestion provider
     -> normalized PropertyListing
     -> HardFilterEngine
-    -> SQLite persistence
+    -> opportunity scoring for MATCH / REVIEW
+    -> SQLite persistence and shortlist metadata
     -> event detection (NEW / PRICE_DROP / PRICE_INCREASE / UNCHANGED)
     -> Telegram notification policy
 ```
 
 Ingestion providers expose normalized listings only. The fixture provider supports deterministic local development without networking. Event detection currently compares only `(source, source_listing_id)` and deliberately does not perform cross-portal deduplication. Source access rules are documented in `docs/source_policy.md`.
+
+## Opportunity score and shortlist
+
+The deterministic 0–100 opportunity score is a search-priority score based on the active user profile, not a professional property valuation. It rewards explicit facts such as budget headroom, useful area above the minimum (with diminishing returns), preferred Kraków areas, confirmed parking and outdoor space, preferred construction year, and explicitly normalized condition. Unknown values remain neutral and produce cautions where useful.
+
+The score tiers are:
+
+- `HIGHLY_RECOMMENDED`: 80–100
+- `WORTH_REVIEWING`: 65–79
+- `NORMAL`: 0–64
+
+Scores of 65 or higher are shortlisted. Outside-Kraków listings retain a value-verification caution and need several independent, verified profile advantages to reach the top tier; size alone cannot do so. There is currently no neighborhood benchmark database, so the score never claims that a listing is below market, a bargain, or an investment opportunity. A future benchmark component can add evidence-based market comparison without changing the current factual signals.
+
+Show current shortlisted listings without network access or writes:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.shortlist --limit 20 --min-score 65
+```
+
+Safely score or refresh all existing persisted listings without Gmail access, listing events, or Telegram delivery:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.rescore
+```
 
 ## Local persistence
 
@@ -146,6 +171,72 @@ An explicit production run is:
 ```
 
 Production mode may write accepted observations to SQLite and send Telegram messages according to the existing notification policy. Gmail remains read-only in both modes. Repeated messages are made safe by stable listing identity plus persisted event detection, not by modifying Gmail.
+
+## Windows Task Scheduler
+
+The PowerShell launcher resolves the repository from its own location, uses `.venv\Scripts\python.exe` directly, appends output to `logs\property_radar.log`, and prevents overlap with an exclusively opened lock file. A leftover `property_radar.lock` file is harmless because only the live operating-system file handle represents an active run.
+
+Test the launcher without SQLite writes or Telegram delivery:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run_property_radar.ps1 -DryRun
+```
+
+### Preferred setup: ScheduledTasks commands
+
+Run PowerShell as the Windows user that owns the project and Gmail OAuth token. These commands create a task that repeats every 10 minutes, starts after missed runs, ignores overlapping starts, has no execution time limit, and is not stopped because battery power is in use:
+
+```powershell
+$taskName = "Krakow Property Radar"
+$scriptPath = (Resolve-Path ".\scripts\run_property_radar.ps1").Path
+$action = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`""
+$trigger = New-ScheduledTaskTrigger `
+    -Once `
+    -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 10)
+$settings = New-ScheduledTaskSettingsSet `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries
+$task = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings
+$credential = Get-Credential `
+    -UserName "$env:USERDOMAIN\$env:USERNAME" `
+    -Message "Credentials used by the unattended property-radar task"
+Register-ScheduledTask `
+    -TaskName $taskName `
+    -InputObject $task `
+    -User $credential.UserName `
+    -Password $credential.GetNetworkCredential().Password `
+    -Force
+Remove-Variable credential
+```
+
+The password is supplied directly to Windows Task Scheduler and is not stored by this project. Using password logon allows the task to run while the user is logged off. Organization policies may require a managed service account or the “Log on as a batch job” right instead.
+
+Manage the task with:
+
+```powershell
+Get-ScheduledTask -TaskName "Krakow Property Radar"
+Get-ScheduledTaskInfo -TaskName "Krakow Property Radar"
+Start-ScheduledTask -TaskName "Krakow Property Radar"
+Disable-ScheduledTask -TaskName "Krakow Property Radar"
+Enable-ScheduledTask -TaskName "Krakow Property Radar"
+Unregister-ScheduledTask -TaskName "Krakow Property Radar" -Confirm:$false
+```
+
+### Alternative setup: Task Scheduler GUI
+
+1. Open Task Scheduler and choose **Create Task** (not Basic Task).
+2. On **General**, select the same Windows account that owns the project and choose **Run whether user is logged on or not**.
+3. On **Triggers**, create a daily trigger, repeat it every 10 minutes for **Indefinitely**, and enable it.
+4. On **Actions**, set the program to `powershell.exe` and arguments to `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "D:\Projects\krakow-property-radar\scripts\run_property_radar.ps1"`.
+5. On **Settings**, enable **Run task as soon as possible after a scheduled start is missed**, select **Do not start a new instance** when already running, and disable any execution-time cutoff.
+6. On **Conditions**, allow starting on battery and do not stop the task when switching to battery power if this machine can run unattended on battery.
+7. Save the task, provide the account password when prompted, then use **Run** once and inspect `logs\property_radar.log`.
 
 ## Local development setup
 

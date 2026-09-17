@@ -23,6 +23,7 @@ from app.gmail import GmailClient, GmailEmailIngestionProvider, authenticate_gma
 from app.gmail.service import build_gmail_service
 from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult, monitor_provider
+from app.scoring import OpportunityScorer, OpportunityTier
 from app.telegram import TelegramClient, TelegramNotificationService, TelegramSettings
 from app.telegram.policy import NotificationPolicy
 
@@ -61,6 +62,9 @@ class GmailRunSummary:
     telegram_skipped: int = 0
     errors: list[str] = field(default_factory=list)
     dry_run_results: list[DryRunListingResult] = field(default_factory=list)
+    shortlisted: int = 0
+    highly_recommended: int = 0
+    worth_reviewing: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +88,7 @@ def run_gmail_batch(
 
     summary = GmailRunSummary()
     notification_policy = NotificationPolicy()
+    scorer = OpportunityScorer(filter_engine.profile)
     for email_result in ingestion_provider.fetch_email_results():
         summary.processed_messages += 1
         summary.errors.extend(
@@ -94,7 +99,7 @@ def run_gmail_batch(
             try:
                 if dry_run:
                     monitoring_result = _predict_monitoring_result(
-                        listing, filter_engine, repository
+                        listing, filter_engine, repository, scorer
                     )
                     policy_result = notification_policy.evaluate(monitoring_result)
                     event = monitoring_result.listing_event
@@ -119,7 +124,7 @@ def run_gmail_batch(
                     message = "Normal mode requires persistence and notification services."
                     raise RuntimeError(message)
                 monitoring_result = monitor_provider(
-                    _SingleListingProvider(listing), filter_engine, repository
+                    _SingleListingProvider(listing), filter_engine, repository, scorer=scorer
                 )[0]
                 _record_monitoring_result(summary, monitoring_result)
                 notification_result = notification_service.notify(monitoring_result)
@@ -139,6 +144,7 @@ def _predict_monitoring_result(
     listing: PropertyListing,
     filter_engine: HardFilterEngine,
     repository: ListingRepository | None,
+    scorer: OpportunityScorer,
 ) -> MonitoringResult:
     filter_result = filter_engine.evaluate(listing)
     if filter_result.decision is FilterDecision.REJECT:
@@ -148,8 +154,10 @@ def _predict_monitoring_result(
             listing_event=None,
             persistence_skipped=True,
             persistence_skip_reason="Listing was rejected by hard filters.",
+            opportunity_score=None,
         )
 
+    opportunity = scorer.score(listing, filter_result)
     event = None
     if repository is not None:
         previous = repository.get_listing(listing.source, listing.source_listing_id)
@@ -160,6 +168,7 @@ def _predict_monitoring_result(
         listing_event=event,
         persistence_skipped=False,
         persistence_skip_reason=None,
+        opportunity_score=opportunity,
     )
 
 
@@ -167,6 +176,13 @@ def _record_monitoring_result(
     summary: GmailRunSummary, result: MonitoringResult
 ) -> None:
     summary.filter_counts[result.filter_result.decision] += 1
+    opportunity = result.opportunity_score
+    if opportunity is not None and opportunity.shortlisted:
+        summary.shortlisted += 1
+        if opportunity.tier is OpportunityTier.HIGHLY_RECOMMENDED:
+            summary.highly_recommended += 1
+        elif opportunity.tier is OpportunityTier.WORTH_REVIEWING:
+            summary.worth_reviewing += 1
     if result.listing_event is None:
         if not result.persistence_skipped:
             summary.unknown_events += 1
@@ -188,6 +204,9 @@ def format_summary(summary: GmailRunSummary) -> str:
         f"MATCH: {summary.filter_counts[FilterDecision.MATCH]}",
         f"REVIEW: {summary.filter_counts[FilterDecision.REVIEW]}",
         f"REJECT: {summary.filter_counts[FilterDecision.REJECT]}",
+        f"SHORTLISTED: {summary.shortlisted}",
+        f"HIGHLY_RECOMMENDED: {summary.highly_recommended}",
+        f"WORTH_REVIEWING: {summary.worth_reviewing}",
         f"Telegram sent: {summary.telegram_sent}",
         f"Telegram skipped: {summary.telegram_skipped}",
         f"Errors: {len(summary.errors)}",

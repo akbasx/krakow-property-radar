@@ -64,6 +64,12 @@ class ListingRecord(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    opportunity_score: Mapped[int | None] = mapped_column(Integer)
+    opportunity_tier: Mapped[str | None] = mapped_column(String(30))
+    is_shortlisted: Mapped[bool | None] = mapped_column(Boolean)
+    scoring_reasons: Mapped[str | None] = mapped_column(Text)
+    scoring_cautions: Mapped[str | None] = mapped_column(Text)
+    opportunity_scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     price_history: Mapped[list[PriceHistoryRecord]] = relationship(
         back_populates="listing",

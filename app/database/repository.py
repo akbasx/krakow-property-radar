@@ -1,6 +1,8 @@
 """Transaction-scoped persistence operations for listing observations."""
 
-from datetime import datetime
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -14,6 +16,19 @@ from app.database.conversion import (
 from app.database.models import ListingRecord, PriceHistoryRecord
 from app.events import ListingEvent, detect_listing_event
 from app.models.property_listing import PropertyListing
+from app.scoring import OpportunityScore, OpportunityTier
+
+
+@dataclass(frozen=True, slots=True)
+class ShortlistedListing:
+    """Detached listing plus its latest persisted opportunity metadata."""
+
+    listing: PropertyListing
+    score: int
+    tier: OpportunityTier
+    reasons: list[str]
+    cautions: list[str]
+    updated_at: datetime
 
 
 class ListingRepository:
@@ -37,6 +52,71 @@ class ListingRepository:
                 ListingRecord.source, ListingRecord.source_listing_id
             )
             return [record_to_listing(record) for record in session.scalars(statement)]
+
+    def save_opportunity_score(
+        self,
+        source: str,
+        source_listing_id: str,
+        opportunity: OpportunityScore | None,
+        *,
+        scored_at: datetime | None = None,
+    ) -> None:
+        """Update only shortlist metadata; never create listing events."""
+
+        with self.session_factory.begin() as session:
+            record = self._find_record(session, source, source_listing_id)
+            if record is None:
+                raise LookupError(f"Listing not found: {(source, source_listing_id)!r}")
+            if opportunity is None:
+                record.opportunity_score = None
+                record.opportunity_tier = None
+                record.is_shortlisted = False
+                record.scoring_reasons = None
+                record.scoring_cautions = None
+            else:
+                record.opportunity_score = opportunity.score
+                record.opportunity_tier = opportunity.tier.value
+                record.is_shortlisted = opportunity.shortlisted
+                record.scoring_reasons = json.dumps(opportunity.reasons, ensure_ascii=False)
+                record.scoring_cautions = json.dumps(opportunity.cautions, ensure_ascii=False)
+            record.opportunity_scored_at = ensure_utc(scored_at or datetime.now(UTC))
+
+    def list_shortlisted(
+        self, *, min_score: int = 65, limit: int = 20
+    ) -> list[ShortlistedListing]:
+        """Return current shortlisted rows by score and most recent scoring time."""
+
+        with self.session_factory() as session:
+            statement = (
+                select(ListingRecord)
+                .where(
+                    ListingRecord.is_shortlisted.is_(True),
+                    ListingRecord.opportunity_score >= min_score,
+                )
+                .order_by(
+                    ListingRecord.opportunity_score.desc(),
+                    ListingRecord.opportunity_scored_at.desc(),
+                )
+                .limit(limit)
+            )
+            return [self._to_shortlisted(record) for record in session.scalars(statement)]
+
+    @staticmethod
+    def _to_shortlisted(record: ListingRecord) -> ShortlistedListing:
+        if (
+            record.opportunity_score is None
+            or record.opportunity_tier is None
+            or record.opportunity_scored_at is None
+        ):
+            raise ValueError("Shortlisted row is missing opportunity metadata.")
+        return ShortlistedListing(
+            listing=record_to_listing(record),
+            score=record.opportunity_score,
+            tier=OpportunityTier(record.opportunity_tier),
+            reasons=json.loads(record.scoring_reasons or "[]"),
+            cautions=json.loads(record.scoring_cautions or "[]"),
+            updated_at=ensure_utc(record.opportunity_scored_at),
+        )
 
     def save_new_listing(
         self, listing: PropertyListing, *, observed_at: datetime | None = None
