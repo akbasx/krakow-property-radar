@@ -248,8 +248,9 @@ scheduled runs. Run direct Python monitoring commands sequentially. As with any 
 send followed by a local commit, a crash between delivery and recording can require
 manual reconciliation; Telegram provides no transactional delivery acknowledgment.
 
-A future daily task could run Top Picks at 18:00 local time. No task is registered or
-changed by these commands; the existing ten-minute alert schedule remains intact.
+Daily Top Picks can run independently from live monitoring through the dedicated Windows
+launcher and task documented below. The existing ten-minute alert schedule remains
+independent and unchanged.
 
 The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
 
@@ -360,6 +361,54 @@ An explicit production run is:
 Production mode may write accepted observations to SQLite and send Telegram messages according to the existing notification policy. Gmail remains read-only in both modes. Repeated messages are made safe by stable listing identity plus persisted event detection, not by modifying Gmail.
 
 ## Windows Task Scheduler
+
+Two independent scheduled jobs are supported:
+
+- `Krakow Property Radar` runs every 10 minutes and processes live Gmail observations
+  for `NEW` and `PRICE_DROP` notifications.
+- `Krakow Property Radar - Daily Top Picks` runs daily at 18:30 local Windows time and
+  may deliver up to five Top Picks or BEST_AVAILABLE candidates. Recommendation-history
+  deduplication and resend rules apply.
+
+### Daily Top Picks task
+
+Preview the selection without Telegram delivery or database writes:
+
+```powershell
+.\scripts\run_daily_top_picks.ps1 -DryRun
+```
+
+Manually run production delivery only when sending is intended:
+
+```powershell
+.\scripts\run_daily_top_picks.ps1
+```
+
+Install or update only the daily task for the current logged-on Windows user:
+
+```powershell
+.\scripts\install_daily_top_picks_task.ps1
+```
+
+The installer uses an absolute launcher path, a daily 18:30 trigger,
+`StartWhenAvailable`, no execution-time cutoff, and the `IgnoreNew` multiple-instance
+policy. The launcher appends to `logs\daily_top_picks.log` and holds its own exclusive
+`logs\daily_top_picks.lock`; it does not reuse the live monitoring lock.
+
+Inspect the daily task:
+
+```powershell
+Get-ScheduledTask -TaskName "Krakow Property Radar - Daily Top Picks"
+Get-ScheduledTaskInfo -TaskName "Krakow Property Radar - Daily Top Picks"
+```
+
+Remove only the daily task:
+
+```powershell
+.\scripts\uninstall_daily_top_picks_task.ps1
+```
+
+These scripts do not modify the existing `Krakow Property Radar` task.
 
 The PowerShell launcher resolves the repository from its own location, uses `.venv\Scripts\python.exe` directly, appends output to `logs\property_radar.log`, and prevents overlap with an exclusively opened lock file. A leftover `property_radar.lock` file is harmless because only the live operating-system file handle represents an active run.
 

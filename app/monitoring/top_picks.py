@@ -1,6 +1,7 @@
 """Preview known recent candidates; delivery requires explicit --send."""
 
 import argparse
+import os
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -29,7 +30,10 @@ def main(argv=None):
         return 0
     url = f"sqlite:///file:{path.as_posix()}?mode=ro&uri=true"
     stack = ExitStack()
-    if args.send:
+    external_lock_held = (
+        os.getenv("PROPERTY_RADAR_EXTERNAL_DELIVERY_LOCK") == "daily_top_picks"
+    )
+    if args.send and not external_lock_held:
         try:
             stack.enter_context(delivery_lock())
         except OSError:
