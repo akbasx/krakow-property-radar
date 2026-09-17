@@ -45,7 +45,11 @@ def test_database_initialization_creates_required_tables(
     engine, _, _ = database
 
     assert set(inspect(engine).get_table_names()) == {
-        "listings", "price_history", "backfill_receipts", "recommendations"
+        "backfill_receipts",
+        "listing_identity_aliases",
+        "listings",
+        "price_history",
+        "recommendations",
     }
 
 

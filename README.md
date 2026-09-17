@@ -135,6 +135,49 @@ official portal API/feed. Such feeds can construct the same `InventorySeed` obje
 reuse `InventoryService`; filtering, scoring, shortlist, and Top Picks need no changes.
 The application never silently falls back to scraping portal search results.
 
+#### Importing manually saved Otodom result pages
+
+Otodom search results can also be seeded from HTML files that the user saves manually:
+
+1. Open the Otodom result page in your normal browser.
+2. Save the page locally as HTML.
+3. Save each additional result page separately when pagination is present.
+4. Put the files under the ignored `data/inventory/otodom/` directory.
+5. Preview the local parse without database writes:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.import_otodom_html `
+    --directory .\data\inventory\otodom `
+    --preview
+```
+
+6. Import the visible cards, then inspect inventory and Top Picks:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.import_otodom_html `
+    --directory .\data\inventory\otodom
+.\.venv\Scripts\python.exe -m app.monitoring.inventory_status
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --limit 10
+```
+
+Multiple explicit files are also supported by repeating `--file`. Parsing reads local
+UTF-8 HTML only. It makes no HTTP requests, does not open card URLs, does not resolve
+tracking links, and does not discover or crawl pagination.
+
+The adapter reads result cards marked by Otodom-style `data-cy="listing-item"` or
+`data-testid="listing-item"` attributes, with an `article` fallback. It uses explicit
+card links, headings, location labels, visible price/area/room text, card data attributes,
+and page title/H1 metadata. A canonical card/data ID or `-ID....html` URL suffix is the
+preferred identity; otherwise the same price-independent fallback used for Otodom email
+alerts is applied. Duplicate identities across saved pages are merged before import.
+
+Property type and sale context must be explicit in the saved page metadata. If a saved
+page omits that context, pass `--property-type apartment|house --transaction-type sale`.
+Market type is retained only from an explicit card attribute. Parking, garden, balcony,
+terrace, construction year, and condition remain unknown when cards do not provide
+normalized fields. The importer cannot recover listings omitted by the saved page, data
+loaded only after saving, detail-page-only attributes, or current availability.
+
 Import user-authorized Gmail alert history and preview recent candidates:
 
 ```powershell

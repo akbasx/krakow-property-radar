@@ -118,3 +118,18 @@ class RecommendationRecord(Base):
     price_pln: Mapped[int] = mapped_column(Integer)
     tier: Mapped[str] = mapped_column(String(30))
     features: Mapped[str] = mapped_column(Text)
+
+
+class ListingIdentityAlias(Base):
+    """Alternate source identity resolving to one canonical listing row."""
+
+    __tablename__ = "listing_identity_aliases"
+    __table_args__ = (
+        UniqueConstraint("source", "alias_listing_id", name="uq_listing_identity_alias"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source: Mapped[str] = mapped_column(String(100), nullable=False)
+    alias_listing_id: Mapped[str] = mapped_column(String(255), nullable=False)

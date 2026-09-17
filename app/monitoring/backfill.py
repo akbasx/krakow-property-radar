@@ -79,6 +79,12 @@ def backfill(client, repository, filter_engine, *, query=DEFAULT_QUERY, parsers=
                                 listing=record, previous_price_pln=record.price_pln,
                                 new_price_pln=listing.price_pln, changed_at=email.sent_at,
                             ))
+                        listing = listing.model_copy(
+                            update={
+                                "source": record.source,
+                                "source_listing_id": record.source_listing_id,
+                            }
+                        )
                         update_record_from_listing(record, listing)
                         record.last_seen_at = email.sent_at
                     import json

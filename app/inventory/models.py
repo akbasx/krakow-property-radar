@@ -13,6 +13,7 @@ class InventorySeed:
     listing: PropertyListing
     last_seen_at: datetime
     first_seen_at: datetime | None = None
+    alternate_source_listing_ids: tuple[str, ...] = ()
 
     @property
     def effective_first_seen_at(self) -> datetime:

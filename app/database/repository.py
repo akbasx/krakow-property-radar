@@ -13,7 +13,7 @@ from app.database.conversion import (
     record_to_listing,
     update_record_from_listing,
 )
-from app.database.models import ListingRecord, PriceHistoryRecord
+from app.database.models import ListingIdentityAlias, ListingRecord, PriceHistoryRecord
 from app.events import ListingEvent, detect_listing_event
 from app.models.property_listing import PropertyListing
 from app.scoring import OpportunityScore, OpportunityTier
@@ -46,7 +46,14 @@ class ListingRepository:
 
         with self.session_factory() as session:
             record = self._find_record(session, source, source_listing_id)
-            return record_to_listing(record) if record is not None else None
+            if record is None:
+                return None
+            listing = record_to_listing(record)
+            if (record.source, record.source_listing_id) != (source, source_listing_id):
+                listing = listing.model_copy(
+                    update={"source": source, "source_listing_id": source_listing_id}
+                )
+            return listing
 
     def list_listings(self) -> list[PropertyListing]:
         """Return all latest normalized listings in stable identity order."""
@@ -208,6 +215,7 @@ class ListingRepository:
         *,
         first_seen_at: datetime,
         last_seen_at: datetime,
+        alternate_source_listing_ids: tuple[str, ...] = (),
     ) -> bool:
         """Store a seed snapshot without producing events or price history.
 
@@ -222,6 +230,14 @@ class ListingRepository:
         with self.session_factory.begin() as session:
             record = self._find_record(session, listing.source, listing.source_listing_id)
             if record is None:
+                for alternate_id in alternate_source_listing_ids:
+                    candidate = self._find_record(session, listing.source, alternate_id)
+                    if candidate is not None and self._alias_is_unambiguous(
+                        session, candidate, listing.source_listing_id
+                    ):
+                        record = candidate
+                        break
+            if record is None:
                 record = listing_to_record(
                     listing,
                     first_seen_at=first_timestamp,
@@ -229,11 +245,23 @@ class ListingRepository:
                 )
                 record.inventory_origin = SEEDED_ORIGIN
                 session.add(record)
+                session.flush()
+                self._add_identity_aliases(
+                    session, record, alternate_source_listing_ids
+                )
                 return True
+            aliases = (listing.source_listing_id, *alternate_source_listing_ids)
+            self._add_identity_aliases(session, record, aliases)
             record.first_seen_at = min(
                 ensure_utc(record.first_seen_at), first_timestamp
             )
             if last_timestamp >= ensure_utc(record.last_seen_at):
+                listing = listing.model_copy(
+                    update={
+                        "source": record.source,
+                        "source_listing_id": record.source_listing_id,
+                    }
+                )
                 update_record_from_listing(record, listing)
                 record.last_seen_at = last_timestamp
             if not record.inventory_origin:
@@ -286,7 +314,71 @@ class ListingRepository:
             ListingRecord.source == source,
             ListingRecord.source_listing_id == source_listing_id,
         )
-        return session.scalar(statement)
+        record = session.scalar(statement)
+        if record is not None:
+            return record
+        alias_statement = (
+            select(ListingRecord)
+            .join(
+                ListingIdentityAlias,
+                ListingIdentityAlias.listing_id == ListingRecord.id,
+            )
+            .where(
+                ListingIdentityAlias.source == source,
+                ListingIdentityAlias.alias_listing_id == source_listing_id,
+            )
+        )
+        return session.scalar(alias_statement)
+
+    @staticmethod
+    def _add_identity_aliases(
+        session: Session,
+        record: ListingRecord,
+        aliases: tuple[str, ...],
+    ) -> None:
+        for alias in dict.fromkeys(aliases):
+            if not alias or alias == record.source_listing_id:
+                continue
+            existing = session.scalar(
+                select(ListingIdentityAlias).where(
+                    ListingIdentityAlias.source == record.source,
+                    ListingIdentityAlias.alias_listing_id == alias,
+                )
+            )
+            direct = session.scalar(
+                select(ListingRecord).where(
+                    ListingRecord.source == record.source,
+                    ListingRecord.source_listing_id == alias,
+                )
+            )
+            if existing is None and direct is None:
+                session.add(
+                    ListingIdentityAlias(
+                        listing_id=record.id,
+                        source=record.source,
+                        alias_listing_id=alias,
+                    )
+                )
+
+    @staticmethod
+    def _alias_is_unambiguous(
+        session: Session,
+        record: ListingRecord,
+        requested_identity: str,
+    ) -> bool:
+        """Avoid merging two canonical IDs through one lossy fallback identity."""
+
+        if not record.source_listing_id.startswith("fallback-"):
+            return True
+        canonical_aliases = set(
+            session.scalars(
+                select(ListingIdentityAlias.alias_listing_id).where(
+                    ListingIdentityAlias.listing_id == record.id,
+                    ~ListingIdentityAlias.alias_listing_id.startswith("fallback-"),
+                )
+            )
+        )
+        return not canonical_aliases or requested_identity in canonical_aliases
 
     @staticmethod
     def _update_record(
@@ -296,6 +388,12 @@ class ListingRepository:
         observed_at: datetime,
     ) -> ListingEvent:
         previous = record_to_listing(record)
+        listing = listing.model_copy(
+            update={
+                "source": record.source,
+                "source_listing_id": record.source_listing_id,
+            }
+        )
         record.inventory_origin = MONITORED_ORIGIN
         if observed_at < ensure_utc(record.last_seen_at):
             return detect_listing_event(previous, previous)

@@ -1,8 +1,6 @@
 """Parse property cards contained in authorized Otodom saved-search emails."""
 
-import hashlib
 import re
-import unicodedata
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 
@@ -10,10 +8,12 @@ from bs4 import BeautifulSoup, Tag
 
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
+from app.sources.otodom import SPACE_PATTERN
+from app.sources.otodom import build_otodom_fallback_identity as _fallback_identity
+from app.sources.otodom import normalize_text as _normalized_text
 
 OTODOM_ALERT_ADDRESS = "zapisane-wyszukiwania@alerts.otodom.pl"
 CTA_TEXT = "zobacz ogłoszenie"
-SPACE_PATTERN = re.compile(r"[\s\u00a0\u202f]+")
 PRICE_PATTERN = re.compile(r"^([\d\s\u00a0\u202f]+)\s*zł$", re.IGNORECASE)
 AREA_PATTERN = re.compile(r"^([\d\s\u00a0\u202f]+(?:,\d+)?)\s*m²$", re.IGNORECASE)
 ROOMS_PATTERN = re.compile(r"^(\d+)\s+poko(?:i|je|j)$", re.IGNORECASE)
@@ -170,30 +170,3 @@ def _parse_rooms(text: str) -> int | None:
         return None
     rooms = int(match.group(1))
     return rooms if rooms > 0 else None
-
-
-def _fallback_identity(
-    property_type: PropertyType,
-    title: str,
-    location: str,
-    area: Decimal,
-    rooms: int,
-) -> str:
-    stable_fields = [
-        "otodom",
-        property_type.value,
-        _identity_text(title),
-        _identity_text(location),
-        format(area.normalize(), "f"),
-        str(rooms),
-    ]
-    digest = hashlib.sha256("\x1f".join(stable_fields).encode()).hexdigest()
-    return f"fallback-{digest[:24]}"
-
-
-def _normalized_text(value: str) -> str:
-    return SPACE_PATTERN.sub(" ", unicodedata.normalize("NFC", value)).strip()
-
-
-def _identity_text(value: str) -> str:
-    return _normalized_text(value).casefold()

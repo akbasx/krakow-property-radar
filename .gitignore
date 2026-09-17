@@ -43,6 +43,7 @@ junit.xml
 *.sqlite-shm
 *.sqlite-wal
 data/property_radar.db*
+data/inventory/
 
 # VS Code
 .vscode/
