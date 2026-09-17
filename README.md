@@ -30,11 +30,22 @@ The project currently provides its shared validated data models and YAML search 
 
 The active `SearchProfile` is loaded and validated from `config/search_profile.yaml`. Change search criteria in that YAML file rather than hardcoding them in Python. The structure is designed so additional profile files can be introduced later; only one active profile is included now. Construction year and garden settings are preferences, while the required criteria remain explicit in the profile.
 
+### Active search criteria
+
+- Sale listings in Kraków or the surrounding 15 km search area
+- Maximum price of 900,000 PLN and minimum area of 60 m²
+- No room-count restriction
+- Apartments and houses from the primary or secondary market
+- Parking required
+- Kraków, south/south-west areas, construction from around 2015, and gardens preferred
+
+Kraków remains the preferred location. Outside-city listings are allowed into `REVIEW`, but the exact 15 km radius is not yet enforced because geospatial verification has not been implemented. A future scoring layer must require a meaningful value advantage before such listings are surfaced for notification; no arbitrary advantage threshold is currently assumed.
+
 ## Source and filtering pipeline
 
 Every portal will implement `SourceAdapter` and must return normalized `PropertyListing` objects. This boundary keeps portal-specific response formats out of filtering and other application components. `MockSourceAdapter` supplies deterministic local examples while no real portal integration exists.
 
-`HardFilterEngine` compares normalized listings with the active profile and returns a structured `MATCH`, `REJECT`, or `REVIEW` result with human-readable reasons. A listing with explicitly unavailable required parking is rejected; unknown parking produces `REVIEW` unless another hard rule rejects the listing. The minimum price, preferred areas, construction year, and garden are preferences and do not cause rejection.
+`HardFilterEngine` compares normalized listings with the active profile and returns a structured `MATCH`, `REJECT`, or `REVIEW` result with human-readable reasons. A listing with explicitly unavailable required parking is rejected; unknown parking produces `REVIEW` unless another hard rule rejects the listing. An allowed outside-city listing also produces `REVIEW` until its distance can be verified. The minimum price, room count, preferred areas, construction year, and garden are not hard rejection rules in the active profile.
 
 The planned processing flow is:
 

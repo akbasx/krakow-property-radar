@@ -58,7 +58,7 @@ def test_orchestration_preserves_filter_decisions() -> None:
         [
             baseline,
             changed(source_listing_id="review", has_parking=None),
-            changed(source_listing_id="reject", rooms=2),
+            changed(source_listing_id="reject", area_m2=59.9),
         ]
     )
 
@@ -70,4 +70,3 @@ def test_orchestration_preserves_filter_decisions() -> None:
         FilterDecision.REVIEW,
         FilterDecision.REJECT,
     ]
-

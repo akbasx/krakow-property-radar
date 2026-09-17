@@ -23,6 +23,17 @@ class TransactionConfig(StrictModel):
 class LocationConfig(StrictModel):
     city: str = Field(min_length=1)
     outside_city_allowed: bool = Field(strict=True)
+    radius_km: float | None = Field(default=None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_radius_relevance(self) -> LocationConfig:
+        if self.outside_city_allowed and self.radius_km is None:
+            message = "location.radius_km is required when outside-city listings are allowed"
+            raise ValueError(message)
+        if not self.outside_city_allowed and self.radius_km is not None:
+            message = "location.radius_km is only valid when outside-city listings are allowed"
+            raise ValueError(message)
+        return self
 
 
 class PriceConfig(StrictModel):
@@ -41,7 +52,20 @@ class AreaConfig(StrictModel):
 
 
 class RoomsConfig(StrictModel):
-    minimum: int = Field(alias="min", gt=0, strict=True)
+    unrestricted: bool = Field(strict=True)
+    minimum: int | None = Field(default=None, alias="min", gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_restriction(self) -> RoomsConfig:
+        if self.unrestricted and self.minimum is not None:
+            raise ValueError("rooms.min must be omitted when rooms are unrestricted")
+        if not self.unrestricted and self.minimum is None:
+            raise ValueError("rooms.min is required when rooms are restricted")
+        return self
+
+
+class OutsideCityConfig(StrictModel):
+    requires_value_advantage: bool = Field(strict=True)
 
 
 class RequirementConfig(StrictModel):
@@ -67,6 +91,7 @@ class SearchProfile(StrictModel):
     name: str = Field(min_length=1)
     transaction: TransactionConfig
     location: LocationConfig
+    outside_city: OutsideCityConfig
     preferred_areas: list[str] = Field(default_factory=list)
     preferred_region_description: list[str] = Field(default_factory=list)
     price: PriceConfig

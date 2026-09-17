@@ -51,7 +51,7 @@ def test_match_and_review_persist_while_reject_is_skipped(
     engine, filter_engine, repository = monitoring_components
     match = MockSourceAdapter().fetch_listings()[0]
     review = changed_listing(match, source_listing_id="review", has_parking=None)
-    reject = changed_listing(match, source_listing_id="reject", rooms=2)
+    reject = changed_listing(match, source_listing_id="reject", area_m2=59.9)
 
     results = monitor_provider(
         StubProvider([match, review, reject]), filter_engine, repository

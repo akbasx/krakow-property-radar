@@ -43,6 +43,11 @@ class HardFilterEngine:
         )
         if city_is_outside_profile and not self.profile.location.outside_city_allowed:
             rejection_reasons.append(f"City must be {self.profile.location.city}.")
+        elif city_is_outside_profile:
+            review_reasons.append(
+                "Listing is outside the preferred city; "
+                f"the {self.profile.location.radius_km:g} km radius is not yet verified."
+            )
         if listing.price_pln > self.profile.price.hard_max_pln:
             rejection_reasons.append(
                 f"Price exceeds the hard maximum of {self.profile.price.hard_max_pln} PLN."
@@ -51,9 +56,10 @@ class HardFilterEngine:
             rejection_reasons.append(
                 f"Area is below the minimum of {self.profile.area.min_m2:g} m²."
             )
-        if listing.rooms < self.profile.rooms.minimum:
+        minimum_rooms = self.profile.rooms.minimum
+        if minimum_rooms is not None and listing.rooms < minimum_rooms:
             rejection_reasons.append(
-                f"Room count is below the minimum of {self.profile.rooms.minimum}."
+                f"Room count is below the minimum of {minimum_rooms}."
             )
         if listing.property_type not in self.profile.property_types:
             rejection_reasons.append("Property type is not accepted by the search profile.")

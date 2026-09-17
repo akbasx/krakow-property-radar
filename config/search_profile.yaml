@@ -5,7 +5,11 @@ transaction:
 
 location:
   city: Kraków
-  outside_city_allowed: false
+  outside_city_allowed: true
+  radius_km: 15
+
+outside_city:
+  requires_value_advantage: true
 
 preferred_areas:
   - Stare Podgórze
@@ -18,13 +22,13 @@ preferred_region_description:
 
 price:
   preferred_min_pln: 500000
-  hard_max_pln: 1000000
+  hard_max_pln: 900000
 
 area:
   min_m2: 60
 
 rooms:
-  min: 3
+  unrestricted: true
 
 property_types:
   - apartment

@@ -35,10 +35,8 @@ def listing_factory() -> Callable[..., PropertyListing]:
 @pytest.mark.parametrize(
     ("changes", "expected_reason"),
     [
-        ({"rooms": 2}, "Room count"),
         ({"area_m2": 59.9}, "Area"),
-        ({"price_pln": 1_000_001}, "Price"),
-        ({"city": "Wieliczka"}, "City"),
+        ({"price_pln": 900_001}, "Price"),
         ({"has_parking": False}, "Parking"),
         ({"transaction_type": "rent"}, "Transaction"),
     ],
@@ -68,9 +66,29 @@ def test_valid_listing_matches(
 def test_below_preferred_minimum_price_still_matches(
     engine: HardFilterEngine, listing_factory: Callable[..., PropertyListing]
 ) -> None:
-    result = engine.evaluate(listing_factory(price_pln=450_000))
+    result = engine.evaluate(listing_factory(price_pln=499_000))
 
     assert result.decision is FilterDecision.MATCH
+
+
+@pytest.mark.parametrize("rooms", [1, 2])
+def test_room_count_is_unrestricted(
+    engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    rooms: int,
+) -> None:
+    result = engine.evaluate(listing_factory(rooms=rooms, area_m2=60.0))
+
+    assert result.decision is FilterDecision.MATCH
+
+
+@pytest.mark.parametrize("price", [899_999, 900_000])
+def test_price_at_or_below_hard_maximum_is_allowed(
+    engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    price: int,
+) -> None:
+    assert engine.evaluate(listing_factory(price_pln=price)).decision is FilterDecision.MATCH
 
 
 def test_unknown_parking_requires_review(
@@ -90,6 +108,35 @@ def test_rejection_takes_precedence_over_unknown_parking(
     assert result.decision is FilterDecision.REJECT
     assert any("Area" in reason for reason in result.reasons)
     assert any("Parking" in reason for reason in result.reasons)
+
+
+def test_outside_city_without_distance_evidence_requires_review(
+    engine: HardFilterEngine, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    result = engine.evaluate(listing_factory(city="Wieliczka"))
+
+    assert result.decision is FilterDecision.REVIEW
+    assert any("15 km radius" in reason for reason in result.reasons)
+
+
+@pytest.mark.parametrize(
+    ("changes", "hard_reason"),
+    [
+        ({"city": "Wieliczka", "has_parking": False}, "Parking"),
+        ({"city": "Wieliczka", "area_m2": 59.9}, "Area"),
+    ],
+)
+def test_outside_city_review_does_not_override_hard_rejection(
+    engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    changes: dict[str, object],
+    hard_reason: str,
+) -> None:
+    result = engine.evaluate(listing_factory(**changes))
+
+    assert result.decision is FilterDecision.REJECT
+    assert any(hard_reason in reason for reason in result.reasons)
+    assert any("radius" in reason for reason in result.reasons)
 
 
 @pytest.mark.parametrize(
@@ -114,15 +161,15 @@ def test_preferences_do_not_cause_rejection(
 def test_multiple_hard_failures_return_multiple_reasons(
     engine: HardFilterEngine, listing_factory: Callable[..., PropertyListing]
 ) -> None:
-    listing = listing_factory(city="Wieliczka", rooms=2, area_m2=50.0)
+    listing = listing_factory(price_pln=900_001, area_m2=50.0, has_parking=False)
 
     result = engine.evaluate(listing)
 
     assert result.decision is FilterDecision.REJECT
     assert len(result.reasons) == 3
-    assert any("City" in reason for reason in result.reasons)
+    assert any("Price" in reason for reason in result.reasons)
     assert any("Area" in reason for reason in result.reasons)
-    assert any("Room count" in reason for reason in result.reasons)
+    assert any("Parking" in reason for reason in result.reasons)
 
 
 def test_mock_scenarios_have_expected_decisions(engine: HardFilterEngine) -> None:
@@ -133,14 +180,13 @@ def test_mock_scenarios_have_expected_decisions(engine: HardFilterEngine) -> Non
 
     assert results == {
         "mock-clear-match": FilterDecision.MATCH,
-        "mock-two-rooms": FilterDecision.REJECT,
+        "mock-two-rooms": FilterDecision.MATCH,
         "mock-small-area": FilterDecision.REJECT,
         "mock-over-budget": FilterDecision.REJECT,
-        "mock-outside-city": FilterDecision.REJECT,
+        "mock-outside-city": FilterDecision.REVIEW,
         "mock-no-parking": FilterDecision.REJECT,
         "mock-unknown-parking": FilterDecision.REVIEW,
         "mock-renovated-older": FilterDecision.MATCH,
         "mock-no-district": FilterDecision.MATCH,
         "mock-no-garden": FilterDecision.MATCH,
     }
-
