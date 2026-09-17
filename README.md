@@ -273,9 +273,54 @@ independent and unchanged.
 
 The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
 
+## Known inventory market benchmark
+
+The read-only Market Benchmark command compares price per square metre only against
+recently seen listings already stored in the local inventory:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.market_benchmark
+.\.venv\Scripts\python.exe -m app.monitoring.market_benchmark --property-type apartment --district "Dębniki"
+.\.venv\Scripts\python.exe -m app.monitoring.market_benchmark --listing-id 13
+```
+
+Apartments and houses are never mixed. For one listing, the benchmark hierarchy is its
+Kraków district, Kraków city, an outside-Kraków locality, and finally the same property
+type across all recent known inventory. A district or outside locality requires five
+observations and the city benchmark requires eight; insufficient segments fall back to
+the next valid level. Output always identifies scope, sample size, quartiles, and possible
+IQR outliers. The full valid sample is retained for the primary median.
+
+Evidence quality describes dataset coverage, not investment quality: a district/locality
+sample of at least 15 is `HIGH`; a district/locality sample of at least 5 or city sample
+of at least 15 is `MEDIUM`; all broader or smaller fallbacks are `LOW`. A listing within
+±5% of its benchmark median is `NEAR_KNOWN_MEDIAN`; other neutral labels indicate only
+that it is higher or lower than that local-inventory median.
+
+Optional settings:
+
+```dotenv
+MARKET_BENCHMARK_MIN_DISTRICT_SAMPLE=5
+MARKET_BENCHMARK_MIN_CITY_SAMPLE=8
+MARKET_BENCHMARK_MAX_AGE_DAYS=30
+```
+
+This analysis is not an appraisal, professional valuation, complete Kraków market
+dataset, proof of current availability, or evidence that a property is undervalued.
+Its statistics must be described only as known-inventory comparisons.
+
 Each stored listing keeps its original `first_seen_at` and updates `last_seen_at` on every accepted observation. The latest normalized fields are retained. A `price_history` row is added only when the integer PLN price changes; unchanged observations do not duplicate history. The monitoring service persists `MATCH` and `REVIEW` listings while reporting rejected listings as skipped.
 
 ## Telegram notifications
+
+Polish property-title translation uses a small deterministic real-estate glossary before
+the configured translation provider is called. Ambiguous abbreviations such as `MP` are
+protected as parking-space terminology, while the original Polish title remains
+authoritative. A local, network-free preview is available with:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.translation.preview_title "Dwupoziomowe | Z ogrodem | 2 km od Krakowa | 2 MP"
+```
 
 Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when their filter decision is `MATCH` or `REVIEW`. Rejected listings, unchanged prices, price increases, and missing events remain silent.
 
@@ -349,13 +394,25 @@ For developer debugging of one known message, inspect its complete normalized me
 
 This is a read-only diagnostic utility for studying email structure, not the production ingestion path. It prints full plain-text and raw HTML bodies locally but does not execute HTML, fetch remote resources, follow links, download attachments, or modify Gmail state.
 
+Supported authorized Gmail alert sources are Otodom, Gratka, Morizon, and
+Nieruchomosci-online. Their source-specific parsers operate only on received email HTML;
+they never scrape portal pages, follow tracking redirects, or make listing requests.
+Where a tracking URL embeds a canonical target, it is decoded locally and tracking query
+parameters are removed. Stable same-source IDs come from each canonical target; unknown
+metadata remains unknown and incomplete cards are not fabricated into listings. OLX and
+Domiporta are not active Gmail sources yet.
+
 Otodom saved-search alerts can be parsed from already-received Gmail content without visiting Otodom pages or resolving tracking links. Preview only the resulting normalized listings with:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.gmail.preview_parse --message-id <MESSAGE_ID>
 ```
 
-The parser supports apartment and house sale-alert subjects and leaves unavailable features unknown. Until a canonical listing ID is available safely, identity uses a SHA-256 fallback derived from property type, title, raw email location, area, and rooms; price, Gmail identity, and tracking URL are deliberately excluded.
+The preview routes to the registered source parser and is read-only: it does not persist,
+send Telegram, or invoke translation. The Otodom parser supports apartment and house
+sale-alert subjects and leaves unavailable features unknown. Until a canonical listing ID
+is available safely, identity uses a SHA-256 fallback derived from property type, title,
+raw email location, area, and rooms; price, Gmail identity, and tracking URL are deliberately excluded.
 
 ## Gmail monitoring runner
 
