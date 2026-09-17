@@ -1,8 +1,9 @@
-"""Independent parser interface and a deterministic non-portal demo parser."""
+"""Independent email parser interfaces and registered implementations."""
 
 from typing import Protocol
 
 from app.gmail.models import NormalizedEmail
+from app.gmail.parsers.otodom import OtodomEmailParser
 from app.models.property_listing import PropertyListing
 
 
@@ -49,3 +50,16 @@ class DemoEmailParser:
             )
         ]
 
+
+def default_email_parsers() -> list[EmailParser]:
+    """Return production parsers in deterministic selection order."""
+
+    return [OtodomEmailParser()]
+
+
+__all__ = [
+    "DemoEmailParser",
+    "EmailParser",
+    "OtodomEmailParser",
+    "default_email_parsers",
+]

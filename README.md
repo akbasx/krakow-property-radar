@@ -103,6 +103,22 @@ Run the explicit connection check or a limited metadata-only search with:
 
 Both commands may start OAuth and access Gmail, so they run only when invoked manually. The preview prints sender, subject, date, and message ID—not message bodies or tokens.
 
+For developer debugging of one known message, inspect its complete normalized metadata and bodies with:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.gmail.inspect_message --message-id 1a0af088e0bb11e5
+```
+
+This is a read-only diagnostic utility for studying email structure, not the production ingestion path. It prints full plain-text and raw HTML bodies locally but does not execute HTML, fetch remote resources, follow links, download attachments, or modify Gmail state.
+
+Otodom saved-search alerts can be parsed from already-received Gmail content without visiting Otodom pages or resolving tracking links. Preview only the resulting normalized listings with:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.gmail.preview_parse --message-id <MESSAGE_ID>
+```
+
+The parser supports apartment and house sale-alert subjects and leaves unavailable features unknown. Until a canonical listing ID is available safely, identity uses a SHA-256 fallback derived from property type, title, raw email location, area, and rooms; price, Gmail identity, and tracking URL are deliberately excluded.
+
 ## Local development setup
 
 Python 3.14 or newer is required.

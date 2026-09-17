@@ -7,18 +7,27 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from googleapiclient.errors import HttpError
+from httplib2 import Response
 
 import app.gmail.auth as auth_module
+import app.gmail.inspect_message as inspect_module
 from app.gmail import (
     DemoEmailParser,
     GmailAuthenticationError,
     GmailClient,
     GmailClientError,
     GmailEmailIngestionProvider,
+    GmailMessageNotFoundError,
     GmailSettings,
     NormalizedEmail,
     authenticate_gmail,
     normalize_gmail_message,
+)
+from app.gmail.inspect_message import (
+    GmailInspectionError,
+    inspect_message,
+    render_normalized_email,
 )
 from app.gmail.settings import GMAIL_READONLY_SCOPE
 from app.models.property_listing import PropertyListing
@@ -256,6 +265,18 @@ def test_gmail_client_failure_is_sanitized() -> None:
     assert secret not in str(captured.value)
 
 
+def test_gmail_client_reports_message_not_found() -> None:
+    class MissingMessagesResource(FakeMessagesResource):
+        def get(self, **kwargs: Any) -> FakeRequest:
+            error = HttpError(Response({"status": "404"}), b"not found")
+            return FakeRequest(error=error)
+
+    messages = MissingMessagesResource({}, {})
+
+    with pytest.raises(GmailMessageNotFoundError, match="missing-id"):
+        GmailClient(FakeGmailService(messages)).fetch_message("missing-id")
+
+
 def test_normalizes_plain_text_headers_and_sender() -> None:
     email = normalize_gmail_message(gmail_message())
 
@@ -425,3 +446,93 @@ def test_ingestion_skips_unmatched_email() -> None:
     )
 
     assert provider.fetch_listings() == []
+
+
+def test_inspection_renders_all_normalized_fields_and_full_bodies() -> None:
+    large_text = "text-section\n" * 1_000
+    large_html = "<div>html-section</div>" * 1_000
+    email = normalized_email("Diagnostic subject")
+    email = NormalizedEmail(
+        message_id=email.message_id,
+        thread_id=email.thread_id,
+        subject=email.subject,
+        sender=email.sender,
+        recipient=email.recipient,
+        sent_at=email.sent_at,
+        text_body=large_text,
+        html_body=large_html,
+        snippet=email.snippet,
+    )
+
+    output = render_normalized_email(email)
+
+    assert "Message ID: email-1" in output
+    assert "Thread ID: thread-1" in output
+    assert "Sender: sender@example.test" in output
+    assert "Recipient: buyer@example.test" in output
+    assert "Subject: Diagnostic subject" in output
+    assert "Date: 2026-09-16T00:00:00+00:00" in output
+    assert "Snippet: Demo" in output
+    assert large_text in output
+    assert large_html in output
+
+
+@pytest.mark.parametrize(
+    ("text_body", "html_body"),
+    [(None, "<p>HTML only</p>"), ("Text only", None), (None, None)],
+)
+def test_inspection_handles_missing_body_variants(
+    text_body: str | None, html_body: str | None
+) -> None:
+    email = normalized_email("Body variants")
+    rendered = render_normalized_email(
+        NormalizedEmail(
+            message_id=email.message_id,
+            thread_id=None,
+            subject=email.subject,
+            sender=email.sender,
+            recipient=email.recipient,
+            sent_at=None,
+            text_body=text_body,
+            html_body=html_body,
+            snippet=None,
+        )
+    )
+
+    assert "Thread ID: Not available" in rendered
+    assert "Date: Not available" in rendered
+    assert "=== TEXT BODY ===" in rendered
+    assert "=== HTML BODY ===" in rendered
+    if text_body is not None:
+        assert text_body in rendered
+    if html_body is not None:
+        assert html_body in rendered
+
+
+def test_inspection_rejects_malformed_gmail_response() -> None:
+    client = GmailClient(FakeGmailService(FakeMessagesResource({}, {"id": "broken"})))
+
+    with pytest.raises(GmailInspectionError, match="malformed"):
+        inspect_message(client, "broken")
+
+
+def test_inspection_cli_uses_existing_layers_without_network(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw_message = gmail_message(subject="CLI diagnostic")
+    service = FakeGmailService(FakeMessagesResource({}, raw_message))
+    fake_credentials = object()
+    monkeypatch.setattr(inspect_module, "authenticate_gmail", lambda: fake_credentials)
+    monkeypatch.setattr(
+        inspect_module,
+        "build_gmail_service",
+        lambda credentials: service if credentials is fake_credentials else None,
+    )
+
+    exit_code = inspect_module.main(["--message-id", "message-1"])
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "Message ID: message-1" in output
+    assert "Subject: CLI diagnostic" in output
+    assert "Plain alert body" in output

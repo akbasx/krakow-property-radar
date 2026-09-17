@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from googleapiclient.errors import HttpError
+
 
 class GmailClientError(RuntimeError):
     """Sanitized Gmail API operation failure."""
@@ -46,6 +48,12 @@ class GmailClient:
             if not isinstance(response, dict):
                 raise TypeError
             return response
+        except HttpError as error:
+            if error.resp.status == 404:
+                raise GmailMessageNotFoundError(
+                    f"Gmail message was not found: {message_id}"
+                ) from None
+            raise GmailClientError("Gmail message retrieval failed.") from None
         except Exception:
             raise GmailClientError("Gmail message retrieval failed.") from None
 
@@ -59,3 +67,6 @@ class GmailClient:
         except Exception:
             raise GmailClientError("Gmail profile lookup failed.") from None
 
+
+class GmailMessageNotFoundError(GmailClientError):
+    """Raised when Gmail has no message with the requested ID."""

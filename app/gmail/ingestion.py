@@ -3,7 +3,7 @@
 from typing import Any, Protocol
 
 from app.gmail.normalizer import normalize_gmail_message
-from app.gmail.parsers import EmailParser
+from app.gmail.parsers import EmailParser, default_email_parsers
 from app.models.property_listing import PropertyListing
 
 
@@ -23,13 +23,13 @@ class GmailEmailIngestionProvider:
     def __init__(
         self,
         client: GmailReader,
-        parsers: list[EmailParser],
+        parsers: list[EmailParser] | None = None,
         *,
         query: str,
         max_results: int = 20,
     ) -> None:
         self._client = client
-        self._parsers = parsers
+        self._parsers = parsers if parsers is not None else default_email_parsers()
         self._query = query
         self._max_results = max_results
 
