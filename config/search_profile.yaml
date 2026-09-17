@@ -1,0 +1,52 @@
+name: krakow_home_search
+
+transaction:
+  type: sale
+
+location:
+  city: Kraków
+  outside_city_allowed: false
+
+preferred_areas:
+  - Stare Podgórze
+  - Dębniki
+  - Ruczaj
+
+preferred_region_description:
+  - south Kraków
+  - south-west Kraków
+
+price:
+  min_pln: 500000
+  max_pln: 1000000
+
+area:
+  min_m2: 60
+
+rooms:
+  min: 3
+
+property_types:
+  - apartment
+  - house
+
+market_types:
+  - primary
+  - secondary
+
+parking:
+  required: true
+
+garden:
+  required: false
+  preferred: true
+
+construction:
+  preferred_min_year: 2015
+
+condition:
+  accepted:
+    - new
+    - modern
+    - fully_renovated
+

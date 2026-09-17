@@ -1,0 +1,45 @@
+# krakow-property-radar
+
+A local Python project for monitoring property listings from Polish real-estate portals, normalizing and filtering listings, scoring opportunities, tracking price history, deduplicating results, and delivering alerts.
+
+## Current status
+
+The project currently provides its shared validated data models and YAML search profile. Scraping, portal adapters, business logic, persistence, scheduling, and Telegram integration have not been implemented.
+
+## Planned architecture
+
+- `app/sources/`: independent adapters for property portals and official feeds
+- `app/normalize/`: conversion of source-specific data into a shared internal model
+- `app/filters/`: configurable listing filters
+- `app/scoring/`: opportunity scoring
+- `app/deduplication/`: cross-source duplicate detection
+- `app/database/`: SQLite persistence and price history
+- `app/scheduler/`: recurring monitoring jobs
+- `app/telegram/`: Telegram notifications
+- `config/`: non-secret project configuration
+- `tests/`: automated tests
+
+## Shared models and search criteria
+
+`PropertyListing` is the portal-independent representation that future source adapters will produce. It validates normalized property, location, feature, seller, and timestamp data, and derives the PLN price per square metre from price and area.
+
+The active `SearchProfile` is loaded and validated from `config/search_profile.yaml`. Change search criteria in that YAML file rather than hardcoding them in Python. The structure is designed so additional profile files can be introduced later; only one active profile is included now. Construction year and garden settings are preferences, while the required criteria remain explicit in the profile.
+
+## Local development setup
+
+Python 3.14 or newer is required.
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+Copy `.env.example` to `.env` only when local secrets are needed. Store all secrets in `.env` and never commit that file.
+
+Run the checks with:
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m pytest
+```
