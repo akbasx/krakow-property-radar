@@ -19,6 +19,7 @@ from app.translation import (
     TitleTranslationService,
     TranslationSettings,
     create_translation_provider,
+    test_connection,
 )
 
 
@@ -246,3 +247,52 @@ def test_repository_stores_translation_separately_and_title_change_invalidates_c
         changed.source, changed.source_listing_id, changed.title
     ) is None
     engine.dispose()
+
+
+def test_connection_command_makes_one_sanitized_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = FakeProvider(result="Balkonlu ve otoparklı daire")
+    monkeypatch.setattr(
+        test_connection.TranslationSettings,
+        "from_environment",
+        lambda: object(),
+    )
+    monkeypatch.setattr(
+        test_connection,
+        "create_translation_provider",
+        lambda settings: provider,
+    )
+
+    exit_code = test_connection.main()
+    output = capsys.readouterr().out.splitlines()
+
+    assert exit_code == 0
+    assert provider.calls == [(test_connection.SOURCE_TEXT, "PL", "TR")]
+    assert output == [
+        f"Source text: {test_connection.SOURCE_TEXT}",
+        "Translated text: Balkonlu ve otoparklı daire",
+        "Status: SUCCESS",
+    ]
+
+
+def test_connection_failure_does_not_print_exception(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = FakeProvider(error=RuntimeError("sensitive transport detail"))
+    monkeypatch.setattr(
+        test_connection.TranslationSettings,
+        "from_environment",
+        lambda: object(),
+    )
+    monkeypatch.setattr(
+        test_connection,
+        "create_translation_provider",
+        lambda settings: provider,
+    )
+
+    assert test_connection.main() == 1
+    output = capsys.readouterr().out
+    assert "sensitive transport detail" not in output
+    assert "Translated text: <unavailable>" in output
+    assert "Status: FAILURE" in output
