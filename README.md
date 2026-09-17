@@ -43,7 +43,7 @@ Ingestion provider
     -> HardFilterEngine
     -> SQLite persistence
     -> event detection (NEW / PRICE_DROP / PRICE_INCREASE / UNCHANGED)
-    -> Telegram later
+    -> Telegram notification policy
 ```
 
 Ingestion providers expose normalized listings only. The fixture provider supports deterministic local development without networking. Event detection currently compares only `(source, source_listing_id)` and deliberately does not perform cross-portal deduplication. Source access rules are documented in `docs/source_policy.md`.
@@ -53,6 +53,18 @@ Ingestion providers expose normalized listings only. The fixture provider suppor
 The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
 
 Each stored listing keeps its original `first_seen_at` and updates `last_seen_at` on every accepted observation. The latest normalized fields are retained. A `price_history` row is added only when the integer PLN price changes; unchanged observations do not duplicate history. The monitoring service persists `MATCH` and `REVIEW` listings while reporting rejected listings as skipped.
+
+## Telegram notifications
+
+Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when their filter decision is `MATCH` or `REVIEW`. Rejected listings, unchanged prices, price increases, and missing events remain silent.
+
+Preview both supported alert formats locally with no credentials and no network calls:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.telegram.preview
+```
+
+Future live delivery requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Store them in local environment variables or `.env`; never commit `.env`. Live connectivity is an explicit manual action through `python -m app.telegram.test_connection` and never runs automatically.
 
 ## Local development setup
 

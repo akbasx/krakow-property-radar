@@ -1,0 +1,76 @@
+"""Notification orchestration kept separate from monitoring."""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from app.events.models import ListingEventType
+from app.monitoring.service import MonitoringResult
+from app.telegram.formatter import TelegramMessageFormatter
+from app.telegram.policy import NotificationPolicy
+
+
+class MessageSender(Protocol):
+    """Minimal outbound client contract used by the notification service."""
+
+    def send_message(self, text: str) -> None:
+        """Send one rendered message."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationResult:
+    """Structured notification attempt or policy skip."""
+
+    sent: bool
+    skipped_reason: str | None
+    rendered_message: str | None
+    event_type: ListingEventType | None
+
+
+class TelegramNotificationService:
+    """Apply policy, format alerts, and optionally deliver them."""
+
+    def __init__(
+        self,
+        client: MessageSender | None = None,
+        *,
+        dry_run: bool = False,
+        policy: NotificationPolicy | None = None,
+        formatter: TelegramMessageFormatter | None = None,
+    ) -> None:
+        self._client = client
+        self._dry_run = dry_run
+        self._policy = policy or NotificationPolicy()
+        self._formatter = formatter or TelegramMessageFormatter()
+
+    def notify(self, monitoring_result: MonitoringResult) -> NotificationResult:
+        """Notify for an eligible result or return a structured skip."""
+
+        event = monitoring_result.listing_event
+        event_type = event.event_type if event is not None else None
+        policy_result = self._policy.evaluate(monitoring_result)
+        if not policy_result.should_notify:
+            return NotificationResult(
+                sent=False,
+                skipped_reason=policy_result.skipped_reason,
+                rendered_message=None,
+                event_type=event_type,
+            )
+
+        message = self._formatter.format(monitoring_result)
+        if self._dry_run:
+            return NotificationResult(
+                sent=False,
+                skipped_reason="Dry run: message was not sent.",
+                rendered_message=message,
+                event_type=event_type,
+            )
+        if self._client is None:
+            raise RuntimeError("Telegram client is required when dry_run is false.")
+        self._client.send_message(message)
+        return NotificationResult(
+            sent=True,
+            skipped_reason=None,
+            rendered_message=message,
+            event_type=event_type,
+        )
