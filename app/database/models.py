@@ -1,0 +1,88 @@
+"""SQLAlchemy ORM records for normalized listings and price history."""
+
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    """Declarative base for application-owned tables."""
+
+
+class ListingRecord(Base):
+    """Latest persisted observation of one source listing."""
+
+    __tablename__ = "listings"
+    __table_args__ = (
+        UniqueConstraint("source", "source_listing_id", name="uq_listing_source_identity"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(100), nullable=False)
+    source_listing_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    transaction_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    property_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    market_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    price_pln: Mapped[int] = mapped_column(Integer, nullable=False)
+    area_m2: Mapped[float] = mapped_column(Float, nullable=False)
+    rooms: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    city: Mapped[str] = mapped_column(String(255), nullable=False)
+    district: Mapped[str | None] = mapped_column(String(255))
+    neighbourhood: Mapped[str | None] = mapped_column(String(255))
+    street: Mapped[str | None] = mapped_column(String(255))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+
+    construction_year: Mapped[int | None] = mapped_column(Integer)
+    condition: Mapped[str | None] = mapped_column(String(30))
+    floor: Mapped[int | None] = mapped_column(Integer)
+    total_floors: Mapped[int | None] = mapped_column(Integer)
+
+    has_parking: Mapped[bool | None] = mapped_column(Boolean)
+    parking_description: Mapped[str | None] = mapped_column(Text)
+    has_garden: Mapped[bool | None] = mapped_column(Boolean)
+    garden_area_m2: Mapped[float | None] = mapped_column(Float)
+    has_balcony: Mapped[bool | None] = mapped_column(Boolean)
+    has_terrace: Mapped[bool | None] = mapped_column(Boolean)
+
+    description: Mapped[str | None] = mapped_column(Text)
+    seller_type: Mapped[str | None] = mapped_column(String(30))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    price_history: Mapped[list[PriceHistoryRecord]] = relationship(
+        back_populates="listing",
+        cascade="all, delete-orphan",
+        order_by="PriceHistoryRecord.changed_at",
+    )
+
+
+class PriceHistoryRecord(Base):
+    """One actual price transition for a persisted listing."""
+
+    __tablename__ = "price_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    previous_price_pln: Mapped[int] = mapped_column(Integer, nullable=False)
+    new_price_pln: Mapped[int] = mapped_column(Integer, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    listing: Mapped[ListingRecord] = relationship(back_populates="price_history")

@@ -11,6 +11,8 @@ The project currently provides its shared validated data models and YAML search 
 - `app/sources/`: independent adapters for property portals and official feeds
 - `app/ingestion/`: compliant normalized input providers and ingestion orchestration
 - `app/events/`: identity-safe listing change detection
+- `app/database/`: SQLAlchemy persistence and price history
+- `app/monitoring/`: ingestion, filtering, and persistence orchestration
 - `app/normalize/`: conversion of source-specific data into a shared internal model
 - `app/filters/`: configurable listing filters
 - `app/scoring/`: opportunity scoring
@@ -39,11 +41,18 @@ The planned processing flow is:
 Ingestion provider
     -> normalized PropertyListing
     -> HardFilterEngine
+    -> SQLite persistence
     -> event detection (NEW / PRICE_DROP / PRICE_INCREASE / UNCHANGED)
-    -> persistence and Telegram later
+    -> Telegram later
 ```
 
 Ingestion providers expose normalized listings only. The fixture provider supports deterministic local development without networking. Event detection currently compares only `(source, source_listing_id)` and deliberately does not perform cross-portal deduplication. Source access rules are documented in `docs/source_policy.md`.
+
+## Local persistence
+
+The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
+
+Each stored listing keeps its original `first_seen_at` and updates `last_seen_at` on every accepted observation. The latest normalized fields are retained. A `price_history` row is added only when the integer PLN price changes; unchanged observations do not duplicate history. The monitoring service persists `MATCH` and `REVIEW` listings while reporting rejected listings as skipped.
 
 ## Local development setup
 

@@ -42,6 +42,7 @@ junit.xml
 *.sqlite3-journal
 *.sqlite-shm
 *.sqlite-wal
+data/property_radar.db*
 
 # VS Code
 .vscode/
@@ -52,4 +53,3 @@ Thumbs.db:encryptable
 Desktop.ini
 $RECYCLE.BIN/
 *.lnk
-
