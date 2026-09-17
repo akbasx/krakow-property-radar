@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import ListingRecord, RecommendationRecord
 from app.filters import FilterDecision, HardFilterEngine
-from app.models.property_listing import PropertyListing
+from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
 
 
@@ -87,7 +87,14 @@ class RecommendationService:
         self.scorer = OpportunityScorer(profile)
         self.settings = settings or RecommendationSettings()
 
-    def candidates(self, *, limit=5, min_score=65, now=None):
+    def candidates(
+        self,
+        *,
+        limit=5,
+        min_score=65,
+        property_type: PropertyType | None = None,
+        now=None,
+    ):
         now = now or datetime.now(UTC)
         ranked = []
         previous_by_identity = {}
@@ -97,6 +104,8 @@ class RecommendationService:
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
                 listing = record_to_listing(record)
+                if property_type is not None and listing.property_type is not property_type:
+                    continue
                 filtered = self.filter.evaluate(listing)
                 if filtered.decision is FilterDecision.REJECT:
                     continue

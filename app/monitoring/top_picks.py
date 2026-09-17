@@ -10,18 +10,91 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
+from app.models.property_listing import PropertyType
 from app.recommendations.lock import delivery_lock
 from app.recommendations.service import RecommendationService, RecommendationSettings
+
+TABLE_HEADER = (
+    "Rank | Score | Category | Tier | Type | Location | Price | Area | Rooms | "
+    "Source | Title"
+)
+
+
+def format_candidates(candidates) -> str:
+    """Render one ranked candidate group without changing its selection order."""
+
+    lines = [TABLE_HEADER]
+    for rank, candidate in enumerate(candidates, 1):
+        listing = candidate.listing
+        location = ", ".join(
+            part for part in (listing.district, listing.city) if part
+        )
+        lines.append(
+            f"{rank} | {candidate.opportunity.score} | {candidate.category} | "
+            f"{candidate.opportunity.tier} | {listing.property_type} | {location} | "
+            f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
+            f"{listing.rooms} | {listing.source} | {listing.title}"
+        )
+        if candidate.translated_title_tr:
+            lines.append(f"  🇹🇷 {candidate.translated_title_tr}")
+    if not candidates:
+        lines.append("No eligible unrecommended Top Picks in recently seen inventory.")
+    return "\n".join(lines)
+
+
+def select_daily_balanced(service, *, apartments, houses, min_score=65):
+    """Select independent apartment and house groups without cross-filling."""
+
+    apartment_candidates = service.candidates(
+        limit=apartments,
+        min_score=min_score,
+        property_type=PropertyType.APARTMENT,
+    )
+    house_candidates = service.candidates(
+        limit=houses,
+        min_score=min_score,
+        property_type=PropertyType.HOUSE,
+    )
+    return apartment_candidates, house_candidates
+
+
+def deliver_candidates(service, repository, candidates):
+    """Deliver a selected batch through the existing formatter/send path."""
+
+    from app.telegram import TelegramClient, TelegramSettings
+    from app.translation import (
+        TitleTranslationService,
+        TranslationSettings,
+        create_translation_provider,
+    )
+
+    translation = TitleTranslationService(
+        repository,
+        create_translation_provider(TranslationSettings.from_environment()),
+    )
+    return service.send(
+        candidates,
+        TelegramClient(TelegramSettings.from_environment()),
+        translation=translation,
+    )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--min-score", type=int, default=65)
+    parser.add_argument("--property-type", choices=("apartment", "house"))
+    parser.add_argument("--daily-balanced", action="store_true")
+    parser.add_argument("--apartments", type=int, default=3)
+    parser.add_argument("--houses", type=int, default=3)
     parser.add_argument("--send", action="store_true")
     args = parser.parse_args(argv)
-    if args.limit <= 0 or not 65 <= args.min_score <= 100:
-        parser.error("Use a positive limit and min-score between 65 and 100.")
+    if args.limit <= 0 or args.apartments <= 0 or args.houses <= 0:
+        parser.error("Limits must be positive integers.")
+    if not 65 <= args.min_score <= 100:
+        parser.error("--min-score must be between 65 and 100.")
+    if args.daily_balanced and args.property_type is not None:
+        parser.error("--property-type cannot be combined with --daily-balanced.")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     path = Path("data/property_radar.db").resolve()
@@ -46,41 +119,37 @@ def main(argv=None):
             initialize_database(engine)
         repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
         service = RecommendationService(
-            repository, load_search_profile("config/search_profile.yaml"),
+            repository,
+            load_search_profile("config/search_profile.yaml"),
             RecommendationSettings.from_environment(),
         )
-        candidates = service.candidates(limit=args.limit, min_score=args.min_score)
-        print("Rank | Score | Category | Tier | Type | Location | Price | Area | "
-              "Rooms | Source | Last Seen | Title")
-        for rank, candidate in enumerate(candidates, 1):
-            listing = candidate.listing
-            location = ", ".join(
-                part for part in (listing.district, listing.city) if part
+        if args.daily_balanced:
+            apartments, houses = select_daily_balanced(
+                service,
+                apartments=args.apartments,
+                houses=args.houses,
+                min_score=args.min_score,
             )
-            print(f"{rank} | {candidate.opportunity.score} | {candidate.category} | "
-                  f"{candidate.opportunity.tier} | "
-                  f"{listing.property_type} | {location} | {listing.price_pln:,} PLN | "
-                  f"{listing.area_m2:g} m² | {listing.rooms} | {listing.source} | "
-                  f"{candidate.last_seen.isoformat()} | {listing.title}")
-            if candidate.translated_title_tr:
-                print(f"  🇹🇷 {candidate.translated_title_tr}")
-        if not candidates:
-            print("No eligible unrecommended Top Picks in recently seen inventory.")
+            print("=== TOP APARTMENTS ===")
+            print(format_candidates(apartments))
+            print("\n=== TOP HOUSES ===")
+            print(format_candidates(houses))
+            print(f"\nApartments selected: {len(apartments)}")
+            print(f"Houses selected: {len(houses)}")
+            print(f"Total selected: {len(apartments) + len(houses)}")
+            candidates = apartments + houses
+        else:
+            property_type = (
+                PropertyType(args.property_type) if args.property_type else None
+            )
+            candidates = service.candidates(
+                limit=args.limit,
+                min_score=args.min_score,
+                property_type=property_type,
+            )
+            print(format_candidates(candidates))
         if args.send and candidates:
-            from app.telegram import TelegramClient, TelegramSettings
-            from app.translation import (
-                TitleTranslationService,
-                TranslationSettings,
-                create_translation_provider,
-            )
-
-            translation = TitleTranslationService(
-                repository, create_translation_provider(TranslationSettings.from_environment())
-            )
-            count = service.send(
-                candidates, TelegramClient(TelegramSettings.from_environment()),
-                translation=translation,
-            )
+            count = deliver_candidates(service, repository, candidates)
             print(f"Recommendations delivered: {count}")
         return 0
     finally:

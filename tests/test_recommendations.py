@@ -11,7 +11,9 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.database.models import RecommendationRecord
+from app.models.property_listing import PropertyType
 from app.monitoring.backfill import backfill
+from app.monitoring.top_picks import select_daily_balanced
 from app.recommendations.formatter import format_recommendation
 from app.recommendations.service import (
     RecommendationCategory,
@@ -87,7 +89,9 @@ def test_absolute_then_best_available_fill_and_floor(components):
         )
     )
 
-    candidates = service.candidates(limit=5, now=now)
+    candidates = service.candidates(
+        limit=5, property_type=PropertyType.APARTMENT, now=now
+    )
 
     assert [candidate.listing.source_listing_id for candidate in candidates] == [
         "absolute",
@@ -172,6 +176,146 @@ def test_same_price_unrelated_locations_are_not_near_duplicates(components):
     )
 
     assert len(service.candidates(now=now)) == 2
+
+
+def test_property_type_filter_is_applied_before_selection(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    repository.upsert_observation(
+        listing(source_listing_id="apartment", property_type=PropertyType.APARTMENT),
+        observed_at=now,
+    )
+    repository.upsert_observation(
+        listing(
+            source_listing_id="house",
+            property_type=PropertyType.HOUSE,
+            district="Swoszowice",
+        ),
+        observed_at=now,
+    )
+
+    apartments = service.candidates(
+        property_type=PropertyType.APARTMENT, now=now
+    )
+    houses = service.candidates(property_type=PropertyType.HOUSE, now=now)
+
+    assert {item.listing.property_type for item in apartments} == {
+        PropertyType.APARTMENT
+    }
+    assert {item.listing.property_type for item in houses} == {PropertyType.HOUSE}
+
+
+def test_daily_balanced_caps_groups_without_cross_filling():
+    calls = []
+
+    class Service:
+        def candidates(self, *, limit, min_score, property_type):
+            calls.append((limit, min_score, property_type))
+            available = 1 if property_type is PropertyType.APARTMENT else 8
+            return [f"{property_type.value}-{index}" for index in range(min(limit, available))]
+
+    apartments, houses = select_daily_balanced(
+        Service(), apartments=3, houses=3
+    )
+
+    assert apartments == ["apartment-0"]
+    assert houses == ["house-0", "house-1", "house-2"]
+    assert len(apartments + houses) == 4
+    assert calls == [
+        (3, 65, PropertyType.APARTMENT),
+        (3, 65, PropertyType.HOUSE),
+    ]
+
+
+def test_daily_balanced_selects_at_most_six():
+    class Service:
+        def candidates(self, *, limit, min_score, property_type):
+            return [f"{property_type.value}-{index}" for index in range(limit)]
+
+    apartments, houses = select_daily_balanced(
+        Service(), apartments=3, houses=3
+    )
+
+    assert len(apartments) == 3
+    assert len(houses) == 3
+    assert len(apartments + houses) == 6
+
+
+@pytest.mark.parametrize("property_type", list(PropertyType))
+def test_near_duplicate_suppression_is_independent_per_type(
+    components, property_type
+):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity in ("first", "second"):
+        repository.upsert_observation(
+            listing(source_listing_id=identity, property_type=property_type),
+            observed_at=now,
+        )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            41, OpportunityTier.NORMAL, [], []
+        )
+    )
+
+    candidates = service.candidates(property_type=property_type, now=now)
+
+    assert len(candidates) == 1
+    assert len(repository.list_listings()) == 2
+
+
+def test_apartment_and_house_do_not_suppress_each_other(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    for property_type in PropertyType:
+        repository.upsert_observation(
+            listing(
+                source_listing_id=property_type.value,
+                property_type=property_type,
+            ),
+            observed_at=now,
+        )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            41, OpportunityTier.NORMAL, [], []
+        )
+    )
+
+    assert len(service.candidates(now=now)) == 2
+
+
+@pytest.mark.parametrize("property_type", list(PropertyType))
+def test_delivered_candidate_advances_within_same_property_type(
+    components, property_type
+):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity, district in (("first", "Dębniki"), ("second", "Ruczaj")):
+        repository.upsert_observation(
+            listing(
+                source_listing_id=identity,
+                property_type=property_type,
+                district=district,
+                description=district,
+            ),
+            observed_at=now,
+        )
+    first = service.candidates(
+        limit=1, property_type=property_type, now=now
+    )[0]
+    service.record_delivery(
+        first.listing,
+        first.opportunity,
+        category=first.category,
+        now=now,
+    )
+
+    remaining = service.candidates(
+        limit=1, property_type=property_type, now=now
+    )
+
+    assert len(remaining) == 1
+    assert remaining[0].listing.source_listing_id != first.listing.source_listing_id
 
 
 @pytest.mark.parametrize("change", ["price", "score", "tier", "feature", "cooldown", "small"])
@@ -363,8 +507,97 @@ def test_preview_cli_is_read_only(components, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(top_picks, "create_database_engine",
                         lambda *args: repository.session_factory.kw["bind"])
     assert top_picks.main(["--limit", "1"]) == 0
-    assert "Last Seen" in capsys.readouterr().out
+    assert "Rank | Score | Category" in capsys.readouterr().out
     assert len(service.candidates()) == 1
+
+
+def test_daily_balanced_preview_has_two_sections_and_does_not_send(
+    components, monkeypatch, capsys
+):
+    from app.monitoring import top_picks
+
+    repository, _ = components
+    repository.upsert_observation(
+        listing(source_listing_id="apartment", property_type=PropertyType.APARTMENT)
+    )
+    repository.upsert_observation(
+        listing(
+            source_listing_id="house",
+            property_type=PropertyType.HOUSE,
+            district="Swoszowice",
+        )
+    )
+    monkeypatch.setattr(top_picks.Path, "is_file", lambda self: True)
+    monkeypatch.setattr(
+        top_picks,
+        "create_database_engine",
+        lambda *args: repository.session_factory.kw["bind"],
+    )
+    monkeypatch.setattr(
+        top_picks,
+        "deliver_candidates",
+        lambda *args: pytest.fail("Preview attempted Telegram delivery"),
+    )
+
+    assert top_picks.main(
+        ["--daily-balanced", "--apartments", "3", "--houses", "3"]
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert "=== TOP APARTMENTS ===" in output
+    assert "=== TOP HOUSES ===" in output
+    assert "Apartments selected: 1" in output
+    assert "Houses selected: 1" in output
+    assert "Total selected: 2" in output
+
+
+def test_daily_balanced_send_flag_uses_existing_delivery_path(
+    components, monkeypatch, capsys
+):
+    from app.monitoring import top_picks
+
+    repository, _ = components
+    repository.upsert_observation(
+        listing(source_listing_id="apartment", property_type=PropertyType.APARTMENT)
+    )
+    repository.upsert_observation(
+        listing(
+            source_listing_id="house",
+            property_type=PropertyType.HOUSE,
+            district="Swoszowice",
+        )
+    )
+    delivered = []
+    monkeypatch.setenv("PROPERTY_RADAR_EXTERNAL_DELIVERY_LOCK", "daily_top_picks")
+    monkeypatch.setattr(top_picks.Path, "is_file", lambda self: True)
+    monkeypatch.setattr(
+        top_picks,
+        "create_database_engine",
+        lambda *args: repository.session_factory.kw["bind"],
+    )
+    monkeypatch.setattr(
+        top_picks,
+        "deliver_candidates",
+        lambda service, repository, candidates: delivered.extend(candidates)
+        or len(candidates),
+    )
+
+    assert top_picks.main(
+        [
+            "--daily-balanced",
+            "--apartments",
+            "3",
+            "--houses",
+            "3",
+            "--send",
+        ]
+    ) == 0
+
+    assert {candidate.listing.property_type for candidate in delivered} == {
+        PropertyType.APARTMENT,
+        PropertyType.HOUSE,
+    }
+    assert "Recommendations delivered: 2" in capsys.readouterr().out
 
 
 def test_older_backfill_cannot_overwrite_newer_inventory(components):

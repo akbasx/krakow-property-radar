@@ -217,6 +217,25 @@ availability. Stale listings remain stored. Historical
 poll-time last-seen values from before this feature remain as recorded; new Gmail
 observations use email timestamps so rereading an old message does not refresh recency.
 
+Top Picks can be inspected for one property type at a time:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --property-type apartment --limit 3
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --property-type house --limit 3
+```
+
+Daily balanced selection independently takes up to three apartments and three houses:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --daily-balanced --apartments 3 --houses 3
+```
+
+There is no cross-filling when one category has fewer eligible listings. Separating the
+categories prevents larger, less expensive houses from occupying every daily position
+solely through area and budget advantages. The Opportunity Score formula, absolute tier
+thresholds, BEST_AVAILABLE floor, ranking policy, and recommendation history are the
+same within both categories.
+
 Optional environment settings (positive integers):
 
 ```dotenv
@@ -367,8 +386,9 @@ Two independent scheduled jobs are supported:
 - `Krakow Property Radar` runs every 10 minutes and processes live Gmail observations
   for `NEW` and `PRICE_DROP` notifications.
 - `Krakow Property Radar - Daily Top Picks` runs daily at 18:30 local Windows time and
-  may deliver up to five Top Picks or BEST_AVAILABLE candidates. Recommendation-history
-  deduplication and resend rules apply.
+  may deliver up to three apartments plus three houses as Top Picks or BEST_AVAILABLE
+  candidates. Recommendation-history deduplication and resend rules apply independently
+  to each selection.
 
 ### Daily Top Picks task
 

@@ -45,7 +45,12 @@ try {
         throw "Virtual environment Python was not found at .venv\Scripts\python.exe."
     }
 
-    $runnerArguments = @("-m", "app.monitoring.top_picks", "--limit", "5")
+    $runnerArguments = @(
+        "-m", "app.monitoring.top_picks",
+        "--daily-balanced",
+        "--apartments", "3",
+        "--houses", "3"
+    )
     if (-not $DryRun) {
         $runnerArguments += "--send"
         $env:PROPERTY_RADAR_EXTERNAL_DELIVERY_LOCK = "daily_top_picks"
