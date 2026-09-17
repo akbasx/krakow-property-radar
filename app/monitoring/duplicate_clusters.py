@@ -14,6 +14,7 @@ from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import ListingRecord, PropertyClusterMember
 from app.deduplication import (
     ClusterService,
+    ConfirmedClusterState,
     ListingSnapshot,
     compare_listings,
     find_possible_duplicates,
@@ -28,6 +29,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--listing-id", type=int)
     parser.add_argument("--cluster-id", type=int)
     parser.add_argument("--possible", action="store_true")
+    parser.add_argument("--audit-confirmed", action="store_true")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--min-score", type=int, default=0)
     parser.add_argument("--json", action="store_true")
@@ -36,8 +38,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--apply requires --rebuild")
     if arguments.apply and arguments.possible:
         parser.error("--possible is read-only and cannot be combined with --apply")
-    if arguments.json and not arguments.possible:
-        parser.error("--json is available with --possible")
+    if arguments.json and not (arguments.possible or arguments.audit_confirmed):
+        parser.error("--json is available with --possible or --audit-confirmed")
     if arguments.limit <= 0:
         parser.error("--limit must be positive")
     if arguments.min_score < 0:
@@ -58,6 +60,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             initialize_database(engine)
         repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
         service = ClusterService(repository.session_factory)
+        if arguments.audit_confirmed:
+            audits = service.audit_confirmed()
+            _print_confirmed_audit(audits, as_json=arguments.json)
+            return 0
         if arguments.possible:
             candidates = _find_possible_candidates(
                 repository,
@@ -71,9 +77,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         if arguments.rebuild:
+            plan = service.reconciliation_plan()
             clusters = service.rebuild(apply=arguments.apply)
             print(f"Mode: {'APPLY' if arguments.apply else 'DRY RUN'}")
             _print_computed_clusters(clusters)
+            _print_reconciliation_plan(plan)
             return 0
         if "property_cluster_members" not in inspect(engine).get_table_names():
             print("No persisted cluster schema. Use --rebuild for a read-only preview.")
@@ -271,6 +279,73 @@ def _listing_payload(snapshot, cluster_id: int | None) -> dict:
         "is_confirmed_cluster_member": cluster_id is not None,
         "confirmed_cluster_id": cluster_id,
     }
+
+
+def _print_confirmed_audit(audits, *, as_json: bool) -> None:
+    payload = {
+        "confirmed_cluster_count": len(audits),
+        "valid_cluster_count": sum(
+            audit.state is ConfirmedClusterState.VALID for audit in audits
+        ),
+        "stale_cluster_count": sum(
+            audit.state is ConfirmedClusterState.STALE for audit in audits
+        ),
+        "clusters": [
+            {
+                "cluster_id": audit.cluster_id,
+                "state": audit.state.value,
+                "members": [_listing_payload(member, audit.cluster_id) for member in audit.members],
+                "pairwise_assessments": [
+                    {
+                        "listing_a_id": first,
+                        "listing_b_id": second,
+                        "match_type": assessment.match_type.value,
+                        "score": assessment.score,
+                        "positive_evidence": list(assessment.positive_evidence),
+                        "conflicting_evidence": list(assessment.conflicts),
+                        "auto_cluster_eligible": assessment.auto_cluster,
+                    }
+                    for first, second, assessment in audit.pairwise_assessments
+                ],
+            }
+            for audit in audits
+        ],
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    print(f"Confirmed multi-member clusters: {payload['confirmed_cluster_count']}")
+    print(f"Valid: {payload['valid_cluster_count']}")
+    print(f"Stale: {payload['stale_cluster_count']}")
+    for audit in audits:
+        print(f"\nCluster {audit.cluster_id}: {audit.state.value}")
+        for member in audit.members:
+            _print_possible_listing("Member", member, audit.cluster_id)
+        for first, second, assessment in audit.pairwise_assessments:
+            print(
+                f"  {first} vs {second}: {assessment.match_type.value} "
+                f"score={assessment.score} auto={assessment.auto_cluster} "
+                f"evidence={list(assessment.positive_evidence)} "
+                f"conflicts={list(assessment.conflicts)}"
+            )
+
+
+def _print_reconciliation_plan(plan) -> None:
+    print("Reconciliation plan:")
+    print(f"Existing confirmed clusters: {len(plan.existing_groups)}")
+    print(f"Existing confirmed memberships: {sum(len(group) for _, group in plan.existing_groups)}")
+    print(f"Computed clusters: {len(plan.computed_groups)}")
+    print(f"Unchanged clusters: {len(plan.unchanged_cluster_ids)}")
+    print(f"Clusters to delete: {len(plan.cluster_ids_to_delete)}")
+    print(f"Clusters to create: {len(plan.groups_to_create)}")
+    print(f"Memberships to remove: {plan.membership_removals}")
+    print(f"Memberships to add: {plan.membership_additions}")
+    refresh_count = sum(
+        len(group)
+        for cluster_id, group in plan.existing_groups
+        if cluster_id in plan.refreshed_cluster_ids
+    )
+    print(f"Memberships to refresh: {refresh_count}")
 
 
 if __name__ == "__main__":

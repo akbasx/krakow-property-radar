@@ -30,6 +30,11 @@ class MatchType(StrEnum):
     NO_MATCH = "NO_MATCH"
 
 
+class ConfirmedClusterState(StrEnum):
+    VALID = "VALID"
+    STALE = "STALE"
+
+
 @dataclass(frozen=True, slots=True)
 class DuplicateAssessment:
     match_type: MatchType
@@ -65,6 +70,26 @@ class PossibleDuplicateCandidate:
     assessment: DuplicateAssessment
     listing_a_cluster_id: int | None
     listing_b_cluster_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedClusterAudit:
+    cluster_id: int
+    members: tuple[ListingSnapshot, ...]
+    pairwise_assessments: tuple[tuple[int, int, DuplicateAssessment], ...]
+    state: ConfirmedClusterState
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationPlan:
+    existing_groups: tuple[tuple[int, tuple[int, ...]], ...]
+    computed_groups: tuple[tuple[int, ...], ...]
+    unchanged_cluster_ids: tuple[int, ...]
+    cluster_ids_to_delete: tuple[int, ...]
+    groups_to_create: tuple[tuple[int, ...], ...]
+    membership_removals: int
+    membership_additions: int
+    refreshed_cluster_ids: tuple[int, ...]
 
 
 def normalize_text(value: str) -> str:
@@ -239,6 +264,102 @@ def _is_possible_prefilter_match(a: PropertyListing, b: PropertyListing) -> bool
     return price_delta <= 0.03
 
 
+def audit_confirmed_clusters(
+    listings: list[ListingSnapshot], cluster_ids_by_listing_id: Mapping[int, int]
+) -> list[ConfirmedClusterAudit]:
+    """Assess persisted multi-member clusters against the current matcher."""
+
+    by_id = {item.database_id: item for item in listings}
+    grouped: dict[int, list[ListingSnapshot]] = {}
+    for listing_id, cluster_id in cluster_ids_by_listing_id.items():
+        if listing_id in by_id:
+            grouped.setdefault(cluster_id, []).append(by_id[listing_id])
+    audits = []
+    for cluster_id, members in sorted(grouped.items()):
+        members = sorted(members, key=lambda item: item.database_id)
+        if len(members) < 2:
+            continue
+        assessments = tuple(
+            (
+                first.database_id,
+                second.database_id,
+                compare_listings(first.listing, second.listing),
+            )
+            for index, first in enumerate(members)
+            for second in members[index + 1:]
+        )
+        state = (
+            ConfirmedClusterState.VALID
+            if all(assessment.auto_cluster for _, _, assessment in assessments)
+            else ConfirmedClusterState.STALE
+        )
+        audits.append(
+            ConfirmedClusterAudit(cluster_id, tuple(members), assessments, state)
+        )
+    return audits
+
+
+def build_reconciliation_plan(
+    listings: list[ListingSnapshot], cluster_ids_by_listing_id: Mapping[int, int]
+) -> ReconciliationPlan:
+    """Plan a deterministic current-matcher rebuild without changing persistence."""
+
+    existing: dict[int, tuple[int, ...]] = {}
+    for listing_id, cluster_id in cluster_ids_by_listing_id.items():
+        existing.setdefault(cluster_id, ())
+        existing[cluster_id] = tuple(sorted((*existing[cluster_id], listing_id)))
+    existing_groups = tuple(sorted(existing.items()))
+    computed_groups = tuple(
+        tuple(item.database_id for item in group)
+        for group in _compute_complete_link_clusters(listings)
+    )
+    available_by_group = {members: cluster_id for cluster_id, members in existing_groups}
+    unchanged = []
+    created = []
+    for members in computed_groups:
+        cluster_id = available_by_group.pop(members, None)
+        if cluster_id is None:
+            created.append(members)
+        else:
+            unchanged.append(cluster_id)
+    deleted = tuple(sorted(available_by_group.values()))
+    removals = sum(
+        len(members)
+        for cluster_id, members in existing_groups
+        if cluster_id in deleted
+    )
+    return ReconciliationPlan(
+        existing_groups,
+        computed_groups,
+        tuple(sorted(unchanged)),
+        deleted,
+        tuple(created),
+        removals,
+        sum(map(len, created)),
+        tuple(sorted(unchanged)),
+    )
+
+
+def _compute_complete_link_clusters(
+    listings: list[ListingSnapshot],
+) -> list[list[ListingSnapshot]]:
+    clusters: list[list[ListingSnapshot]] = []
+    for item in sorted(listings, key=lambda snapshot: snapshot.database_id):
+        matches = [
+            cluster
+            for cluster in clusters
+            if all(
+                compare_listings(item.listing, member.listing).auto_cluster
+                for member in cluster
+            )
+        ]
+        if len(matches) == 1:
+            matches[0].append(item)
+        else:
+            clusters.append([item])
+    return clusters
+
+
 def completeness_score(listing: PropertyListing) -> int:
     fields = (
         listing.street, listing.neighbourhood, listing.district, listing.floor,
@@ -351,47 +472,99 @@ class ClusterService:
     def rebuild(self, *, apply: bool = False) -> list[list[ListingSnapshot]]:
         """Compute complete-link clusters; persist only with explicit apply."""
 
-        with self.session_factory() as session:
-            records = session.scalars(select(ListingRecord).order_by(ListingRecord.id)).all()
-            snapshots = [
-                ListingSnapshot(r.id, record_to_listing(r), ensure_utc(r.last_seen_at))
-                for r in records
-            ]
-        clusters: list[list[ListingSnapshot]] = []
-        for item in snapshots:
-            matches = [
-                cluster
-                for cluster in clusters
-                if all(
-                    compare_listings(item.listing, member.listing).auto_cluster
-                    for member in cluster
-                )
-            ]
-            if len(matches) == 1:
-                matches[0].append(item)
-            else:
-                clusters.append([item])
+        snapshots, memberships = self._load_snapshots_and_memberships()
+        clusters = _compute_complete_link_clusters(snapshots)
         if apply:
-            self._persist_rebuild(clusters)
+            self.apply_reconciliation(build_reconciliation_plan(snapshots, memberships))
         return clusters
 
-    def _persist_rebuild(self, clusters: list[list[ListingSnapshot]]) -> None:
+    def reconciliation_plan(self) -> ReconciliationPlan:
+        snapshots, memberships = self._load_snapshots_and_memberships()
+        return build_reconciliation_plan(snapshots, memberships)
+
+    def audit_confirmed(self) -> list[ConfirmedClusterAudit]:
+        snapshots, memberships = self._load_snapshots_and_memberships()
+        return audit_confirmed_clusters(snapshots, memberships)
+
+    def apply_reconciliation(self, plan: ReconciliationPlan | None = None) -> ReconciliationPlan:
+        """Reconcile derived cluster rows atomically; source rows are untouched."""
+
+        if plan is None:
+            plan = self.reconciliation_plan()
         with self.session_factory.begin() as session:
-            session.execute(delete(PropertyClusterMember))
-            session.execute(delete(PropertyCluster))
+            records = {
+                record.id: record
+                for record in session.scalars(select(ListingRecord)).all()
+            }
+            for cluster_id in plan.cluster_ids_to_delete:
+                session.execute(
+                    delete(PropertyClusterMember).where(
+                        PropertyClusterMember.cluster_id == cluster_id
+                    )
+                )
+                session.execute(
+                    delete(PropertyCluster).where(PropertyCluster.id == cluster_id)
+                )
             now = datetime.now(UTC)
-            for members in clusters:
+            for cluster_id in plan.refreshed_cluster_ids:
+                session.execute(
+                    delete(PropertyClusterMember).where(
+                        PropertyClusterMember.cluster_id == cluster_id
+                    )
+                )
+                cluster = session.get(PropertyCluster, cluster_id)
+                cluster.updated_at = now
+                members = next(
+                    group
+                    for group in plan.computed_groups
+                    if group == next(
+                        existing_members
+                        for existing_id, existing_members in plan.existing_groups
+                        if existing_id == cluster_id
+                    )
+                )
+                self._add_group_members(session, cluster.id, members, records)
+            for members in plan.groups_to_create:
                 cluster = PropertyCluster(created_at=now, updated_at=now)
                 session.add(cluster)
                 session.flush()
-                representative = members[0]
-                for member in members:
-                    assessment = (
-                        DuplicateAssessment(MatchType.EXACT, 100, ("cluster seed",), ())
-                        if member is representative
-                        else compare_listings(member.listing, representative.listing)
+                self._add_group_members(session, cluster.id, members, records)
+        return plan
+
+    def _load_snapshots_and_memberships(self):
+        with self.session_factory() as session:
+            records = session.scalars(select(ListingRecord).order_by(ListingRecord.id)).all()
+            memberships = dict(
+                session.execute(
+                    select(
+                        PropertyClusterMember.listing_id,
+                        PropertyClusterMember.cluster_id,
                     )
-                    self._add_member(session, cluster.id, member.database_id, assessment)
+                ).all()
+            )
+        return (
+            [
+                ListingSnapshot(
+                    record.id,
+                    record_to_listing(record),
+                    ensure_utc(record.last_seen_at),
+                )
+                for record in records
+            ],
+            memberships,
+        )
+
+    def _add_group_members(self, session, cluster_id, member_ids, records) -> None:
+        representative = records[member_ids[0]]
+        representative_listing = record_to_listing(representative)
+        for listing_id in member_ids:
+            record = records[listing_id]
+            assessment = (
+                DuplicateAssessment(MatchType.EXACT, 100, ("cluster seed",), ())
+                if listing_id == representative.id
+                else compare_listings(record_to_listing(record), representative_listing)
+            )
+            self._add_member(session, cluster_id, listing_id, assessment)
 
     @staticmethod
     def _add_member(

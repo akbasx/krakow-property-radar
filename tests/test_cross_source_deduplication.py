@@ -10,9 +10,12 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.database.models import ListingRecord, PropertyCluster, PropertyClusterMember
 from app.deduplication import (
     ClusterService,
+    ConfirmedClusterState,
     ListingSnapshot,
     MatchType,
     PossibleDuplicateCandidate,
+    audit_confirmed_clusters,
+    build_reconciliation_plan,
     compare_listings,
     find_possible_duplicates,
     select_representative,
@@ -395,3 +398,61 @@ def test_possible_discovery_orders_by_score_and_filters_listing_and_minimum() ->
     assert not find_possible_duplicates(
         [snapshot(1, high_a), snapshot(2, high_b)], min_score=76
     )
+
+
+def test_confirmed_cluster_audit_marks_possible_pair_stale() -> None:
+    members = [
+        snapshot(1, listing(floor=None, construction_year=None, district=None)),
+        snapshot(2, counterpart(floor=None, construction_year=None, district=None)),
+    ]
+    audit = audit_confirmed_clusters(members, {1: 9, 2: 9})[0]
+    assert audit.state is ConfirmedClusterState.STALE
+    assert audit.pairwise_assessments[0][2].match_type is MatchType.POSSIBLE
+
+
+def test_confirmed_cluster_audit_marks_current_pair_valid() -> None:
+    members = [snapshot(1, listing()), snapshot(2, counterpart())]
+    audit = audit_confirmed_clusters(members, {1: 9, 2: 9})[0]
+    assert audit.state is ConfirmedClusterState.VALID
+
+
+def test_reconciliation_plan_is_read_only_and_replaces_stale_group() -> None:
+    members = [
+        snapshot(1, listing(floor=None, construction_year=None, district=None)),
+        snapshot(2, counterpart(floor=None, construction_year=None, district=None)),
+    ]
+    plan = build_reconciliation_plan(members, {1: 9, 2: 9})
+    assert plan.cluster_ids_to_delete == (9,)
+    assert plan.groups_to_create == ((1,), (2,))
+    assert plan.membership_removals == 2
+
+
+def test_apply_reconciliation_removes_stale_memberships_idempotently(tmp_path) -> None:
+    engine, repo = repository(tmp_path)
+    first = listing(floor=None, construction_year=None, district=None)
+    second = counterpart(floor=None, construction_year=None, district=None)
+    repo.upsert_observation(first, observed_at=NOW)
+    repo.upsert_observation(second, observed_at=NOW)
+    service = ClusterService(repo.session_factory)
+    with repo.session_factory.begin() as session:
+        records = session.scalars(select(ListingRecord).order_by(ListingRecord.id)).all()
+        cluster = PropertyCluster(created_at=NOW, updated_at=NOW)
+        session.add(cluster)
+        session.flush()
+        for record in records:
+            service._add_member(
+                session,
+                cluster.id,
+                record.id,
+                compare_listings(first, second),
+            )
+    plan = service.reconciliation_plan()
+    service.apply_reconciliation(plan)
+    with repo.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(ListingRecord)) == 2
+        assert session.scalar(select(func.count()).select_from(PropertyClusterMember)) == 2
+        assert session.scalar(select(func.count()).select_from(PropertyCluster)) == 2
+    second_plan = service.reconciliation_plan()
+    assert second_plan.cluster_ids_to_delete == ()
+    assert second_plan.groups_to_create == ()
+    engine.dispose()

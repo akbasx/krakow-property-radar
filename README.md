@@ -333,6 +333,21 @@ The output calls its numeric value a similarity score, not a probability. It is 
 on demand from the existing matcher and is read-only; it neither persists candidate pairs
 nor applies a cluster rebuild.
 
+Confirmed clusters can be audited against the current matcher after matching rules change:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --audit-confirmed
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --audit-confirmed --json
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --rebuild
+```
+
+A confirmed multi-member cluster is `VALID` only when every member pair remains
+auto-clusterable under the current complete-link rules; otherwise it is `STALE`. The
+rebuild command is a read-only reconciliation plan by default. Only `--rebuild --apply`
+updates derived cluster tables, atomically; source listings, URLs, identities, and price
+history are never changed. Exact membership groups retain their existing cluster IDs where
+possible. Singleton cluster rows remain part of the current assignment architecture.
+
 ## Known inventory market benchmark
 
 The read-only Market Benchmark command compares price per square metre only against
