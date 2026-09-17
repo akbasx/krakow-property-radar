@@ -157,6 +157,63 @@ def test_near_duplicate_suppression_does_not_merge_inventory(components):
     assert candidates[0].listing.source_listing_id == "first"
 
 
+def test_possible_duplicate_guard_keeps_richer_pick_and_fills_next_slot(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    shared = {
+        "price_pln": 859_000,
+        "area_m2": 86.54,
+        "rooms": 5,
+        "floor": None,
+    }
+    repository.upsert_observation(
+        listing(
+            source="a_portal",
+            source_listing_id="possible-a",
+            district="BieÅ¼anÃ³w-Prokocim",
+            has_parking=None,
+            construction_year=None,
+            **shared,
+        ),
+        observed_at=now,
+    )
+    repository.upsert_observation(
+        listing(
+            source="z_portal",
+            source_listing_id="possible-b",
+            district=None,
+            has_parking=True,
+            has_garden=True,
+            construction_year=2026,
+            **shared,
+        ),
+        observed_at=now,
+    )
+    repository.upsert_observation(
+        listing(
+            source="otodom",
+            source_listing_id="distinct",
+            district="DÄ™bniki",
+            price_pln=700_000,
+            area_m2=75,
+            rooms=3,
+        ),
+        observed_at=now,
+    )
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            50, OpportunityTier.NORMAL, [], []
+        )
+    )
+
+    candidates = service.candidates(limit=2, now=now)
+
+    identities = [item.listing.source_listing_id for item in candidates]
+    assert "possible-b" in identities
+    assert "possible-a" not in identities
+    assert "distinct" in identities
+
+
 def test_same_price_unrelated_locations_are_not_near_duplicates(components):
     repository, service = components
     now = datetime.now(UTC)

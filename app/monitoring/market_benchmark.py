@@ -19,7 +19,11 @@ from app.analytics import (
 from app.database import ListingRepository, create_database_engine
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import ListingRecord, PropertyClusterMember
-from app.deduplication import ListingSnapshot, select_representative
+from app.deduplication import (
+    ListingSnapshot,
+    group_possible_duplicates,
+    select_representative,
+)
 from app.models.property_listing import PropertyType
 
 
@@ -68,6 +72,30 @@ def load_observations(repository: ListingRepository) -> list[InventoryObservatio
             for record in records
             if record.id in selected_ids
         ]
+
+
+def possible_duplicate_adjusted_observations(
+    observations: list[InventoryObservation],
+) -> list[InventoryObservation]:
+    """Select one representative per transient complete-link POSSIBLE group."""
+
+    snapshots = [
+        ListingSnapshot(
+            observation.database_id,
+            observation.listing,
+            observation.last_seen_at,
+        )
+        for observation in observations
+    ]
+    selected_ids = {
+        select_representative(group).database_id
+        for group in group_possible_duplicates(snapshots)
+    }
+    return [
+        observation
+        for observation in observations
+        if observation.database_id in selected_ids
+    ]
 
 
 def overview_segments(
@@ -206,12 +234,55 @@ def _format_benchmark_row(benchmark: BenchmarkStats) -> str:
     )
 
 
+def format_duplicate_sensitivity(
+    raw: BenchmarkEngine,
+    adjusted: BenchmarkEngine,
+    property_types: list[PropertyType],
+) -> str:
+    """Compare primary raw statistics with a non-authoritative sensitivity view."""
+
+    lines = [
+        "=== POSSIBLE-DUPLICATE-ADJUSTED SENSITIVITY ===",
+        "Analytical only; POSSIBLE relationships are not confirmed identity.",
+        "Type | Scope | Raw N | Adjusted N | Suppressed | Raw median | "
+        "Adjusted median | Median delta | Raw mean | Adjusted mean",
+    ]
+    for property_type in property_types:
+        raw_segments = {
+            (item.scope, item.scope_name): item
+            for item in overview_segments(raw, property_type)
+        }
+        adjusted_segments = {
+            (item.scope, item.scope_name): item
+            for item in overview_segments(adjusted, property_type)
+        }
+        for key in sorted(
+            raw_segments,
+            key=lambda item: (item[0].value, item[1].casefold()),
+        ):
+            raw_stats = raw_segments[key]
+            adjusted_stats = adjusted_segments.get(key)
+            adjusted_count = adjusted_stats.count if adjusted_stats else 0
+            adjusted_median = adjusted_stats.median if adjusted_stats else 0
+            adjusted_mean = adjusted_stats.mean if adjusted_stats else 0
+            lines.append(
+                f"{property_type.value} | {key[0].value}:{key[1]} | "
+                f"{raw_stats.count} | {adjusted_count} | "
+                f"{raw_stats.count - adjusted_count} | {raw_stats.median:,.0f} | "
+                f"{adjusted_median:,.0f} | "
+                f"{adjusted_median - raw_stats.median:+,.0f} | "
+                f"{raw_stats.mean:,.0f} | {adjusted_mean:,.0f}"
+            )
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--property-type", choices=("apartment", "house"))
     parser.add_argument("--district")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--max-age-days", type=int)
+    parser.add_argument("--duplicate-sensitivity", action="store_true")
     inspection = parser.add_mutually_exclusive_group()
     inspection.add_argument("--listing-id", type=int)
     inspection.add_argument("--source-listing-id")
@@ -268,6 +339,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             else list(PropertyType)
         )
         print(format_overview(benchmark_engine, property_types))
+        if arguments.duplicate_sensitivity:
+            adjusted_observations = possible_duplicate_adjusted_observations(
+                benchmark_engine.observations
+            )
+            adjusted_engine = BenchmarkEngine(
+                adjusted_observations,
+                settings,
+                now=datetime.now(UTC),
+            )
+            print()
+            print(
+                format_duplicate_sensitivity(
+                    benchmark_engine, adjusted_engine, property_types
+                )
+            )
         metrics = benchmark_engine.relative_metrics(
             property_types[0] if len(property_types) == 1 else None
         )

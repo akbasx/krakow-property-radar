@@ -23,6 +23,7 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.database.models import ListingRecord, RecommendationRecord
 from app.models.property_listing import PropertyType
 from app.monitoring import market_benchmark
+from app.monitoring.market_benchmark import possible_duplicate_adjusted_observations
 from app.sources import MockSourceAdapter
 
 NOW = datetime(2026, 9, 17, 12, 0, tzinfo=UTC)
@@ -236,3 +237,64 @@ def test_environment_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
     assert BenchmarkSettings.from_environment() == BenchmarkSettings(5, 8, 30)
+
+
+def test_possible_duplicate_sensitivity_reduces_sample_without_mutating_raw() -> None:
+    first = observation("id1")
+    second = observation("id2")
+    second = InventoryObservation(
+        second.database_id,
+        second.listing.model_copy(
+            update={
+                "source": "nieruchomosci_online",
+                "district": None,
+                "floor": None,
+                "construction_year": None,
+            }
+        ),
+        second.last_seen_at,
+    )
+    first = InventoryObservation(
+        first.database_id,
+        first.listing.model_copy(
+            update={
+                "source": "otodom",
+                "district": None,
+                "floor": None,
+                "construction_year": None,
+            }
+        ),
+        first.last_seen_at,
+    )
+    raw = [first, second]
+
+    adjusted = possible_duplicate_adjusted_observations(raw)
+
+    assert len(raw) == 2
+    assert len(adjusted) == 1
+
+
+def test_possible_sensitivity_avoids_transitive_bridge_collapse() -> None:
+    items = []
+    for index, area in enumerate((80.0, 80.4, 80.8), 1):
+        item = observation(f"id{index}")
+        items.append(
+            InventoryObservation(
+                item.database_id,
+                item.listing.model_copy(
+                    update={
+                        "source": f"source-{index}",
+                        "district": None,
+                        "floor": None,
+                        "construction_year": None,
+                        "area_m2": area,
+                        "price_pln": 800_000,
+                    }
+                ),
+                item.last_seen_at,
+            )
+        )
+
+    adjusted = possible_duplicate_adjusted_observations(items)
+
+    assert len(adjusted) == 2

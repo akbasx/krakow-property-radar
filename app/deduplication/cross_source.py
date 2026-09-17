@@ -17,6 +17,7 @@ from app.models.property_listing import PropertyListing
 AUTO_CLUSTER_MIN_SCORE = 70
 AREA_TOLERANCE_M2 = 0.5
 PRICE_RELATIVE_TOLERANCE = 0.02
+POSSIBLE_DUPLICATE_GUARD_SCORE = 75
 _TITLE_NOISE = {
     "apartament", "dom", "mieszkanie", "na", "nowe", "oferta", "pokoj", "pokoje",
     "sprzedaz", "w", "z", "krakow",
@@ -247,6 +248,35 @@ def find_possible_duplicates(
             item.listing_b.database_id,
         ),
     )
+
+
+def group_possible_duplicates(
+    listings: list[ListingSnapshot],
+    *,
+    min_score: int = POSSIBLE_DUPLICATE_GUARD_SCORE,
+) -> list[list[ListingSnapshot]]:
+    """Build transient complete-link groups from high-similarity POSSIBLE pairs."""
+
+    pairs = find_possible_duplicates(listings, min_score=min_score)
+    compatible = {
+        frozenset((pair.listing_a.database_id, pair.listing_b.database_id))
+        for pair in pairs
+    }
+    groups: list[list[ListingSnapshot]] = []
+    for item in sorted(listings, key=lambda snapshot: snapshot.database_id):
+        matches = [
+            group
+            for group in groups
+            if all(
+                frozenset((item.database_id, member.database_id)) in compatible
+                for member in group
+            )
+        ]
+        if len(matches) == 1:
+            matches[0].append(item)
+        else:
+            groups.append([item])
+    return groups
 
 
 def _is_possible_prefilter_match(a: PropertyListing, b: PropertyListing) -> bool:

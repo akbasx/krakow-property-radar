@@ -212,11 +212,14 @@ above its configured floor. This relative category means only “one of the stro
 currently known candidates given the available data”; it is not a bargain, market-value,
 or investment claim. The absolute score and tier thresholds are unchanged.
 
-Ranking keeps opportunity score primary, then uses MATCH before REVIEW, Kraków before
-outside-city listings, known preferred districts, recency, and source identity as
+Ranking keeps opportunity score primary, then uses metadata completeness, MATCH before
+REVIEW, Kraków before outside-city listings, known preferred districts, recency, and source identity as
 tie-breakers. Conservative recommendation-level fingerprints prevent nearly identical
 property facts and locations from appearing side by side, without merging their database
-records or canonical portal identities. Relative rank refers only to recent, non-rejected
+records or canonical portal identities. Within one selection run, a second score-75+
+`POSSIBLE` match is skipped and the next distinct candidate may fill the slot. This
+presentation guard creates no confirmed cluster and persists no duplicate relationship.
+Relative rank refers only to recent, non-rejected
 local inventory. This is known/recently seen inventory, not proof of current portal
 availability. Stale listings remain stored. Historical
 poll-time last-seen values from before this feature remain as recorded; new Gmail
@@ -317,8 +320,9 @@ listing rows, creates listing events, or sends notifications.
 
 `POSSIBLE` pairs are deliberately not confirmed clusters. They are read-only review
 candidates that have useful structured similarity but lack sufficient independent
-identity evidence. They never affect Telegram notifications, Top Picks, benchmark
-samples, representative selection, or automatic cluster membership.
+identity evidence. They never affect Telegram notifications, automatic cluster
+membership, or the primary raw benchmark. Explicit analytical sensitivity and Top Picks
+presentation guards may use them transiently without persistence.
 
 Inspect them locally with:
 
@@ -357,7 +361,14 @@ recently seen listings already stored in the local inventory:
 .\.venv\Scripts\python.exe -m app.monitoring.market_benchmark
 .\.venv\Scripts\python.exe -m app.monitoring.market_benchmark --property-type apartment --district "Dębniki"
 .\.venv\Scripts\python.exe -m app.monitoring.market_benchmark --listing-id 13
+.\.venv\Scripts\python.exe -m app.monitoring.market_benchmark --duplicate-sensitivity
 ```
+
+The default raw known-inventory benchmark remains primary and unchanged. The explicit
+duplicate-sensitivity option adds a second labeled analytical view. It temporarily keeps
+one representative from each complete-link-compatible, score-75+ `POSSIBLE` group. This
+is a portal-duplication sensitivity estimate, not confirmed identity, a corrected market
+value, or valuation truth; it does not persist anything.
 
 Apartments and houses are never mixed. For one listing, the benchmark hierarchy is its
 Kraków district, Kraków city, an outside-Kraków locality, and finally the same property

@@ -2,6 +2,7 @@
 
 from app.deduplication.cross_source import (
     AUTO_CLUSTER_MIN_SCORE,
+    POSSIBLE_DUPLICATE_GUARD_SCORE,
     ClusterService,
     ConfirmedClusterAudit,
     ConfirmedClusterState,
@@ -13,12 +14,15 @@ from app.deduplication.cross_source import (
     audit_confirmed_clusters,
     build_reconciliation_plan,
     compare_listings,
+    completeness_score,
     find_possible_duplicates,
+    group_possible_duplicates,
     select_representative,
 )
 
 __all__ = [
     "AUTO_CLUSTER_MIN_SCORE",
+    "POSSIBLE_DUPLICATE_GUARD_SCORE",
     "ClusterService",
     "ConfirmedClusterAudit",
     "ConfirmedClusterState",
@@ -30,6 +34,8 @@ __all__ = [
     "audit_confirmed_clusters",
     "build_reconciliation_plan",
     "compare_listings",
+    "completeness_score",
     "find_possible_duplicates",
+    "group_possible_duplicates",
     "select_representative",
 ]

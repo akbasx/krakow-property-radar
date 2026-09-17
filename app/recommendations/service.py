@@ -17,7 +17,14 @@ from app.database.models import (
     PropertyClusterMember,
     RecommendationRecord,
 )
-from app.deduplication import ListingSnapshot, select_representative
+from app.deduplication import (
+    POSSIBLE_DUPLICATE_GUARD_SCORE,
+    ListingSnapshot,
+    MatchType,
+    compare_listings,
+    completeness_score,
+    select_representative,
+)
 from app.filters import FilterDecision, HardFilterEngine
 from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
@@ -75,6 +82,7 @@ class Candidate:
     category: RecommendationCategory = RecommendationCategory.ABSOLUTE
     inventory_rank: int = 0
     inventory_total: int = 0
+    database_id: int = 0
 
 
 def features(listing):
@@ -133,6 +141,7 @@ class RecommendationService:
                         == TRANSLATION_NORMALIZATION_VERSION
                         else None,
                         category or RecommendationCategory.BEST_AVAILABLE,
+                        database_id=record.id,
                     )
                 )
                 previous_by_identity[(listing.source, listing.source_listing_id)] = (
@@ -202,6 +211,7 @@ class RecommendationService:
             not in_city,
             not preferred,
             -candidate.last_seen.timestamp(),
+            candidate.database_id,
             listing.source,
             listing.source_listing_id,
         )
@@ -214,10 +224,29 @@ class RecommendationService:
             fingerprint = _recommendation_fingerprint(candidate.listing)
             if fingerprint in fingerprints:
                 continue
+            possible_index = next(
+                (
+                    index
+                    for index, existing in enumerate(selected)
+                    if _is_guarded_possible_duplicate(candidate, existing)
+                ),
+                None,
+            )
+            if possible_index is not None:
+                existing = selected[possible_index]
+                if _possible_representative_key(candidate) < _possible_representative_key(
+                    existing
+                ):
+                    fingerprints.discard(
+                        _recommendation_fingerprint(existing.listing)
+                    )
+                    selected[possible_index] = candidate
+                    fingerprints.add(fingerprint)
+                continue
+            if len(selected) == limit:
+                continue
             fingerprints.add(fingerprint)
             selected.append(candidate)
-            if len(selected) == limit:
-                break
         return selected
 
     def improved(self, candidate, previous, now):
@@ -303,6 +332,25 @@ def _recommendation_fingerprint(listing):
 def _normalized(value):
     value = unicodedata.normalize("NFKD", value.casefold())
     return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def _is_guarded_possible_duplicate(first: Candidate, second: Candidate) -> bool:
+    assessment = compare_listings(first.listing, second.listing)
+    return (
+        assessment.match_type is MatchType.POSSIBLE
+        and assessment.score >= POSSIBLE_DUPLICATE_GUARD_SCORE
+    )
+
+
+def _possible_representative_key(candidate: Candidate):
+    return (
+        -candidate.opportunity.score,
+        -completeness_score(candidate.listing),
+        -candidate.last_seen.timestamp(),
+        candidate.database_id,
+        candidate.listing.source,
+        candidate.listing.source_listing_id,
+    )
 
 
 def _representative_listing_ids(session, records):
