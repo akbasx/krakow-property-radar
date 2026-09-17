@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
@@ -17,6 +17,9 @@ from app.database import (
     create_database_engine,
     initialize_database,
 )
+from app.database.conversion import record_to_listing
+from app.database.models import ListingRecord, PropertyClusterMember
+from app.deduplication import MatchType, compare_listings
 from app.events import ListingEventType, detect_listing_event
 from app.filters import FilterDecision, HardFilterEngine
 from app.gmail import GmailClient, GmailEmailIngestionProvider, authenticate_gmail
@@ -50,9 +53,25 @@ class DryRunListingResult:
     parser_name: str
     listing: PropertyListing
     filter_decision: FilterDecision
+    filter_reasons: tuple[str, ...]
     would_persist: bool
     event_type: ListingEventType | None
-    would_notify: bool | None
+    score: int | None
+    tier: OpportunityTier | None
+    scoring_reasons: tuple[str, ...]
+    scoring_cautions: tuple[str, ...]
+    confirmed_cluster_id: int | None
+    possible_duplicate_ids: tuple[int, ...]
+    telegram_action: str
+    telegram_reason: str
+
+    @property
+    def would_notify(self) -> bool | None:
+        """Compatibility view retained for callers of the original dry-run result."""
+
+        if self.event_type is None:
+            return None
+        return self.telegram_action == "WOULD_SEND"
 
 
 @dataclass(slots=True)
@@ -60,7 +79,9 @@ class GmailRunSummary:
     """Operational counters and isolated failures for one Gmail batch."""
 
     processed_messages: int = 0
+    supported_messages: int = 0
     parsed_listings: int = 0
+    parsed_by_source: Counter[str] = field(default_factory=Counter)
     event_counts: Counter[ListingEventType] = field(default_factory=Counter)
     unknown_events: int = 0
     filter_counts: Counter[FilterDecision] = field(default_factory=Counter)
@@ -71,6 +92,7 @@ class GmailRunSummary:
     shortlisted: int = 0
     highly_recommended: int = 0
     worth_reviewing: int = 0
+    telegram_actions: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,28 +119,52 @@ def run_gmail_batch(
     scorer = OpportunityScorer(filter_engine.profile)
     for email_result in ingestion_provider.fetch_email_results():
         summary.processed_messages += 1
+        if email_result.parser_name is not None:
+            summary.supported_messages += 1
         summary.errors.extend(
             f"Message {email_result.message_id}: {error}" for error in email_result.errors
         )
         for listing in email_result.listings:
             summary.parsed_listings += 1
+            summary.parsed_by_source[listing.source] += 1
             try:
                 if dry_run:
                     monitoring_result = _predict_monitoring_result(
                         listing, filter_engine, repository, scorer
                     )
+                    duplicate_context = _predict_duplicate_context(repository, listing)
+                    monitoring_result = MonitoringResult(
+                        listing=monitoring_result.listing,
+                        filter_result=monitoring_result.filter_result,
+                        listing_event=monitoring_result.listing_event,
+                        persistence_skipped=monitoring_result.persistence_skipped,
+                        persistence_skip_reason=monitoring_result.persistence_skip_reason,
+                        opportunity_score=monitoring_result.opportunity_score,
+                        cross_source_duplicate=duplicate_context.cross_source_duplicate,
+                    )
                     policy_result = notification_policy.evaluate(monitoring_result)
                     event = monitoring_result.listing_event
+                    action = _telegram_action(monitoring_result, policy_result.should_notify)
+                    summary.telegram_actions[action] += 1
+                    opportunity = monitoring_result.opportunity_score
                     summary.dry_run_results.append(
                         DryRunListingResult(
                             message_id=email_result.message_id,
                             parser_name=email_result.parser_name or "Unknown",
                             listing=listing,
                             filter_decision=monitoring_result.filter_result.decision,
+                            filter_reasons=tuple(monitoring_result.filter_result.reasons),
                             would_persist=not monitoring_result.persistence_skipped,
                             event_type=event.event_type if event is not None else None,
-                            would_notify=(
-                                policy_result.should_notify if event is not None else None
+                            score=opportunity.score if opportunity else None,
+                            tier=opportunity.tier if opportunity else None,
+                            scoring_reasons=tuple(opportunity.reasons) if opportunity else (),
+                            scoring_cautions=tuple(opportunity.cautions) if opportunity else (),
+                            confirmed_cluster_id=duplicate_context.confirmed_cluster_id,
+                            possible_duplicate_ids=duplicate_context.possible_duplicate_ids,
+                            telegram_action=action,
+                            telegram_reason=(
+                                policy_result.skipped_reason or "Eligible notification."
                             ),
                         )
                     )
@@ -150,6 +196,103 @@ def run_gmail_batch(
                     f"({type(error).__name__})."
                 )
     return summary
+
+
+@dataclass(frozen=True, slots=True)
+class _DuplicateContext:
+    confirmed_cluster_id: int | None = None
+    cross_source_duplicate: bool = False
+    possible_duplicate_ids: tuple[int, ...] = ()
+
+
+def _predict_duplicate_context(
+    repository: ListingRepository | None, listing: PropertyListing
+) -> _DuplicateContext:
+    """Predict production clustering using reads only; never assign membership."""
+
+    if repository is None or not hasattr(repository, "session_factory"):
+        return _DuplicateContext()
+    with repository.session_factory() as session:
+        records = session.scalars(select(ListingRecord).order_by(ListingRecord.id)).all()
+        memberships = dict(session.execute(select(
+            PropertyClusterMember.listing_id,
+            PropertyClusterMember.cluster_id,
+        )).all())
+
+    existing = next(
+        (
+            record for record in records
+            if record.source == listing.source
+            and record.source_listing_id == listing.source_listing_id
+        ),
+        None,
+    )
+    if existing is not None:
+        cluster_id = memberships.get(existing.id)
+        cluster_members = [
+            record for record in records if memberships.get(record.id) == cluster_id
+        ] if cluster_id is not None else []
+        return _DuplicateContext(
+            confirmed_cluster_id=cluster_id,
+            cross_source_duplicate=any(
+                record.source != listing.source for record in cluster_members
+            ),
+            possible_duplicate_ids=_possible_duplicate_ids(
+                listing, records, memberships, cluster_id
+            ),
+        )
+
+    clusters: dict[int, list[ListingRecord]] = {}
+    for record in records:
+        cluster_id = memberships.get(record.id)
+        if cluster_id is not None:
+            clusters.setdefault(cluster_id, []).append(record)
+    candidates = [
+        cluster_id
+        for cluster_id, members in clusters.items()
+        if members and all(
+            compare_listings(listing, record_to_listing(member)).auto_cluster
+            for member in members
+        )
+    ]
+    confirmed_cluster_id = candidates[0] if len(candidates) == 1 else None
+    return _DuplicateContext(
+        confirmed_cluster_id=confirmed_cluster_id,
+        cross_source_duplicate=confirmed_cluster_id is not None,
+        possible_duplicate_ids=_possible_duplicate_ids(
+            listing, records, memberships, confirmed_cluster_id
+        ),
+    )
+
+
+def _possible_duplicate_ids(
+    listing: PropertyListing,
+    records: list[ListingRecord],
+    memberships: dict[int, int],
+    confirmed_cluster_id: int | None,
+) -> tuple[int, ...]:
+    return tuple(
+        record.id
+        for record in records
+        if record.source != listing.source
+        and not (
+            confirmed_cluster_id is not None
+            and memberships.get(record.id) == confirmed_cluster_id
+        )
+        and compare_listings(listing, record_to_listing(record)).match_type
+        is MatchType.POSSIBLE
+    )
+
+
+def _telegram_action(result: MonitoringResult, should_notify: bool) -> str:
+    if should_notify:
+        return "WOULD_SEND"
+    if result.cross_source_duplicate and (
+        result.listing_event is not None
+        and result.listing_event.event_type is ListingEventType.NEW
+    ):
+        return "WOULD_SUPPRESS"
+    return "SILENT"
 
 
 def _predict_monitoring_result(
@@ -207,7 +350,12 @@ def format_summary(summary: GmailRunSummary) -> str:
 
     lines = [
         f"Processed Gmail messages: {summary.processed_messages}",
+        f"Supported alert messages: {summary.supported_messages}",
         f"Parsed listings: {summary.parsed_listings}",
+        *(
+            f"Parsed {source}: {count}"
+            for source, count in sorted(summary.parsed_by_source.items())
+        ),
         f"NEW: {summary.event_counts[ListingEventType.NEW]}",
         f"PRICE_DROP: {summary.event_counts[ListingEventType.PRICE_DROP]}",
         f"PRICE_INCREASE: {summary.event_counts[ListingEventType.PRICE_INCREASE]}",
@@ -221,6 +369,9 @@ def format_summary(summary: GmailRunSummary) -> str:
         f"WORTH_REVIEWING: {summary.worth_reviewing}",
         f"Telegram sent: {summary.telegram_sent}",
         f"Telegram skipped: {summary.telegram_skipped}",
+        f"WOULD_SEND: {summary.telegram_actions['WOULD_SEND']}",
+        f"WOULD_SUPPRESS: {summary.telegram_actions['WOULD_SUPPRESS']}",
+        f"SILENT: {summary.telegram_actions['SILENT']}",
         f"Errors: {len(summary.errors)}",
     ]
     return "\n".join(lines)
@@ -230,17 +381,34 @@ def format_dry_run_result(result: DryRunListingResult) -> str:
     """Render one concise dry-run listing prediction."""
 
     event = result.event_type.value if result.event_type is not None else "UNKNOWN-IN-DRY-RUN"
-    notify = "unknown" if result.would_notify is None else _yes_no(result.would_notify)
+    listing = result.listing
+    location = listing.city + (f" / {listing.district}" if listing.district else "")
     return "\n".join(
         [
             f"Message: {result.message_id}",
             f"Parser: {result.parser_name}",
-            f"Listing: {result.listing.title}",
-            f"Source ID: {result.listing.source_listing_id}",
+            f"Source: {listing.source}",
+            f"Source ID: {listing.source_listing_id}",
+            f"Title: {listing.title}",
+            f"URL: {listing.url}",
+            f"Location: {location}",
+            f"Price: {listing.price_pln} PLN",
+            f"Area: {listing.area_m2:g} m²",
+            f"Rooms: {listing.rooms}",
+            f"Parking: {_optional_bool(listing.has_parking)}",
+            f"Construction year: {listing.construction_year or 'unknown'}",
             f"Filter: {result.filter_decision.value}",
+            f"Filter reasons: {_items(result.filter_reasons)}",
+            f"Score: {result.score if result.score is not None else 'not scored'}",
+            f"Tier: {result.tier.value if result.tier else 'not scored'}",
+            f"Scoring reasons: {_items(result.scoring_reasons)}",
+            f"Scoring cautions: {_items(result.scoring_cautions)}",
             f"Would persist: {_yes_no(result.would_persist)}",
             f"Would event: {event}",
-            f"Would notify: {notify}",
+            f"Confirmed cluster ID: {result.confirmed_cluster_id or 'none'}",
+            f"POSSIBLE duplicate listing IDs: {_items(result.possible_duplicate_ids)}",
+            f"Telegram action: {result.telegram_action}",
+            f"Telegram reason: {result.telegram_reason}",
         ]
     )
 
@@ -314,13 +482,24 @@ def parse_runner_arguments(argv: Sequence[str] | None = None) -> argparse.Namesp
 def _existing_repository() -> tuple[ListingRepository | None, Engine | None]:
     if not DEFAULT_SQLITE_PATH.is_file():
         return None, None
-    engine = create_database_engine(DEFAULT_DATABASE_URL)
+    database_path = DEFAULT_SQLITE_PATH.resolve().as_posix()
+    engine = create_database_engine(
+        f"sqlite:///file:{database_path}?mode=ro&uri=true"
+    )
     repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
     return repository, engine
 
 
 def _yes_no(value: bool) -> str:
     return "yes" if value else "no"
+
+
+def _optional_bool(value: bool | None) -> str:
+    return "unknown" if value is None else _yes_no(value)
+
+
+def _items(values: Sequence[object]) -> str:
+    return "; ".join(map(str, values)) if values else "none"
 
 
 if __name__ == "__main__":

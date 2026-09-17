@@ -6,17 +6,28 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
+from app.database.models import (
+    ListingRecord,
+    PriceHistoryRecord,
+    PropertyCluster,
+    PropertyClusterMember,
+)
+from app.deduplication import ClusterService
 from app.events import ListingEventType
 from app.filters import FilterDecision, HardFilterEngine
 from app.gmail import GmailEmailIngestionProvider, ParsedEmailResult
 from app.gmail.parsers import OtodomEmailParser
 from app.models.property_listing import PropertyListing
-from app.monitoring.gmail_runner import parse_runner_arguments, run_gmail_batch
+from app.monitoring.gmail_runner import (
+    DEFAULT_GMAIL_QUERY,
+    parse_runner_arguments,
+    run_gmail_batch,
+)
 from app.sources import MockSourceAdapter
 from app.telegram import TelegramNotificationService
 
@@ -317,6 +328,142 @@ def test_dry_run_without_database_reports_unknown_event(
     assert summary.dry_run_results[0].would_notify is None
 
 
+@pytest.mark.parametrize(
+    ("stored_price", "incoming_price", "expected"),
+    [
+        (800_000, 800_000, ListingEventType.UNCHANGED),
+        (800_000, 775_000, ListingEventType.PRICE_DROP),
+        (800_000, 825_000, ListingEventType.PRICE_INCREASE),
+    ],
+)
+def test_dry_run_simulates_existing_listing_events_without_writes(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    stored_price: int,
+    incoming_price: int,
+    expected: ListingEventType,
+) -> None:
+    engine, listing_repository = repository
+    stored = listing_factory(source_listing_id="event", price_pln=stored_price)
+    listing_repository.upsert_observation(stored)
+    before = _database_state(engine)
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(
+            listing_factory(source_listing_id="event", price_pln=incoming_price)
+        )]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    assert summary.dry_run_results[0].event_type is expected
+    assert _database_state(engine) == before
+
+
+def test_confirmed_duplicate_new_is_suppressed_but_possible_is_not(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    existing = listing_factory(source="morizon", source_listing_id="existing")
+    listing_repository.upsert_observation(existing)
+    ClusterService(listing_repository.session_factory).assign_listing(
+        existing.source, existing.source_listing_id
+    )
+    confirmed = listing_factory(source="gratka", source_listing_id="confirmed")
+
+    confirmed_summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(confirmed)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    result = confirmed_summary.dry_run_results[0]
+    assert result.event_type is ListingEventType.NEW
+    assert result.confirmed_cluster_id is not None
+    assert result.telegram_action == "WOULD_SUPPRESS"
+
+    possible = listing_factory(
+        source="nieruchomosci-online",
+        source_listing_id="possible",
+        title="Different development unit",
+        district=None,
+        neighbourhood=None,
+        street=None,
+        floor=None,
+        total_floors=None,
+        construction_year=None,
+    )
+    possible_existing = listing_factory(
+        source="otodom",
+        source_listing_id="possible-existing",
+        title="Another generic offer",
+        district=None,
+        neighbourhood=None,
+        street=None,
+        floor=None,
+        total_floors=None,
+        construction_year=None,
+    )
+    listing_repository.upsert_observation(possible_existing)
+    ClusterService(listing_repository.session_factory).assign_listing(
+        possible_existing.source, possible_existing.source_listing_id
+    )
+    possible_summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(possible)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    possible_result = possible_summary.dry_run_results[0]
+    assert possible_result.confirmed_cluster_id is None
+    assert possible_result.possible_duplicate_ids
+    assert possible_result.telegram_action == "WOULD_SEND"
+
+
+def test_repeated_dry_run_is_identical_and_does_not_call_notification_service(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    provider = FakeBatchProvider([parsed_result(listing_factory(source_listing_id="twice"))])
+    before = _database_state(engine)
+
+    first = run_gmail_batch(
+        provider,  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+    second = run_gmail_batch(
+        provider,  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    assert first == second
+    assert _database_state(engine) == before
+
+
+def test_default_query_contains_every_supported_sender() -> None:
+    assert "zapisane-wyszukiwania@alerts.otodom.pl" in DEFAULT_GMAIL_QUERY
+    assert "powiadomienia@gratka.pl" in DEFAULT_GMAIL_QUERY
+    assert "powiadomienia@morizon.pl" in DEFAULT_GMAIL_QUERY
+    assert "support@nieruchomosci-online.pl" in DEFAULT_GMAIL_QUERY
+
+
 class FakeGmailReader:
     def __init__(self, good_message: dict[str, Any]) -> None:
         self.good_message = good_message
@@ -401,3 +548,23 @@ def _encode_html(value: str) -> str:
     import base64
 
     return base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
+
+
+def _database_state(
+    engine: Engine,
+) -> tuple[int, int, int, int, tuple[tuple[object, ...], ...]]:
+    with sessionmaker(engine)() as session:
+        rows = session.execute(select(
+            ListingRecord.id,
+            ListingRecord.price_pln,
+            ListingRecord.last_seen_at,
+            ListingRecord.opportunity_score,
+            ListingRecord.translated_title_tr,
+        ).order_by(ListingRecord.id)).all()
+        return (
+            session.scalar(select(func.count()).select_from(ListingRecord)) or 0,
+            session.scalar(select(func.count()).select_from(PriceHistoryRecord)) or 0,
+            session.scalar(select(func.count()).select_from(PropertyCluster)) or 0,
+            session.scalar(select(func.count()).select_from(PropertyClusterMember)) or 0,
+            tuple(tuple(row) for row in rows),
+        )

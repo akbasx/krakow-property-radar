@@ -508,6 +508,18 @@ Run the complete Gmail-to-filter pipeline without database writes or Telegram de
 .\.venv\Scripts\python.exe -m app.monitoring.gmail_runner --dry-run
 ```
 
+Dry-run reads Gmail using the existing read-only scope and evaluates the same parser,
+normalizer, hard-filter, scorer, event detector, confirmed-cluster matcher, and Telegram
+notification policy used by production. For every listing it prints normalized facts,
+filter and score explanations, the simulated same-source event, confirmed/POSSIBLE
+duplicate context, and one of `WOULD_SEND`, `WOULD_SUPPRESS`, or `SILENT` with the exact
+reason.
+
+The SQLite database is opened in read-only mode. Dry-run does not write listings, price
+history, clusters, translations, or timestamps; does not instantiate the Telegram or
+translation services; and therefore neither sends Telegram nor calls DeepL. A missing
+database is supported, but events are then reported as `UNKNOWN-IN-DRY-RUN`.
+
 Override the read-only Gmail search query when needed:
 
 ```powershell
@@ -521,6 +533,18 @@ An explicit production run is:
 ```
 
 Production mode may write accepted observations to SQLite and send Telegram messages according to the existing notification policy. Gmail remains read-only in both modes. Repeated messages are made safe by stable listing identity plus persisted event detection, not by modifying Gmail.
+
+Before enabling a real send, run the dry-run twice and confirm that its counts, simulated
+events, and notification actions are identical. The scheduled launcher supports the same
+safe check:
+
+```powershell
+.\scripts\run_property_radar.ps1 -DryRun
+```
+
+The launcher uses the project virtual environment directly, takes an exclusive lock to
+skip overlapping runs, writes UTF-8 stdout/stderr to `logs/property_radar.log`, and
+propagates runner failures with a non-zero exit code.
 
 ## Windows Task Scheduler
 

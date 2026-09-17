@@ -10,6 +10,12 @@ $logsDirectory = Join-Path $projectRoot "logs"
 $logPath = Join-Path $logsDirectory "property_radar.log"
 $lockPath = Join-Path $logsDirectory "property_radar.lock"
 $pythonPath = Join-Path $projectRoot ".venv\Scripts\python.exe"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$env:PYTHONIOENCODING = "utf-8"
+$env:PYTHONUTF8 = "1"
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 
 New-Item -ItemType Directory -Path $logsDirectory -Force | Out-Null
 
@@ -18,8 +24,22 @@ function Write-RunLog {
 
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $line = "[$timestamp] $Message"
-    Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8
+    Add-Utf8LogLine $line
     Write-Output $line
+}
+
+function Add-Utf8LogLine {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    [System.IO.File]::AppendAllText(
+        $logPath,
+        $Text + [Environment]::NewLine,
+        $utf8NoBom
+    )
 }
 
 try {
@@ -54,7 +74,7 @@ try {
     $processExitCode = $LASTEXITCODE
     foreach ($outputLine in $processOutput) {
         $text = $outputLine.ToString()
-        Add-Content -LiteralPath $logPath -Value $text -Encoding UTF8
+        Add-Utf8LogLine $text
         Write-Output $text
     }
 
