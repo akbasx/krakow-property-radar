@@ -26,10 +26,16 @@ class NotificationPolicy:
             return NotificationPolicyResult(False, "Listing was rejected by hard filters.")
         if result.listing_event is None:
             return NotificationPolicyResult(False, "No listing event is available.")
+        if (
+            result.cross_source_duplicate
+            and result.listing_event.event_type is ListingEventType.NEW
+        ):
+            return NotificationPolicyResult(
+                False, "Cross-source duplicate NEW notification is suppressed."
+            )
         if result.listing_event.event_type not in self._notifiable_events:
             return NotificationPolicyResult(
                 False,
                 f"Event type {result.listing_event.event_type.value} is not notifiable.",
             )
         return NotificationPolicyResult(True, None)
-

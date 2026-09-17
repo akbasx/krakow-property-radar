@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from app.database.repository import ListingRepository
+from app.deduplication import ClusterService
 from app.events.models import ListingEvent
 from app.filters.hard_filter import FilterDecision, FilterResult, HardFilterEngine
 from app.ingestion.base import IngestionProvider
@@ -22,6 +23,7 @@ class MonitoringResult:
     persistence_skip_reason: str | None
     opportunity_score: OpportunityScore | None = None
     translated_title_tr: str | None = None
+    cross_source_duplicate: bool = False
 
 
 def monitor_provider(
@@ -59,6 +61,9 @@ def monitor_provider(
             opportunity,
             scored_at=observed_at,
         )
+        assignment = ClusterService(repository.session_factory).assign_listing(
+            listing.source, listing.source_listing_id
+        )
         results.append(
             MonitoringResult(
                 listing=listing,
@@ -67,6 +72,7 @@ def monitor_provider(
                 persistence_skipped=False,
                 persistence_skip_reason=None,
                 opportunity_score=opportunity,
+                cross_source_duplicate=assignment.cross_source_duplicate,
             )
         )
     return results

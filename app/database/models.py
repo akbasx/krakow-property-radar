@@ -134,3 +134,32 @@ class ListingIdentityAlias(Base):
     )
     source: Mapped[str] = mapped_column(String(100), nullable=False)
     alias_listing_id: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class PropertyCluster(Base):
+    """A conservative grouping of source records for one probable property."""
+
+    __tablename__ = "property_clusters"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class PropertyClusterMember(Base):
+    """Explainable membership without changing source-listing identity."""
+
+    __tablename__ = "property_cluster_members"
+    __table_args__ = (
+        UniqueConstraint("listing_id", name="uq_property_cluster_listing"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cluster_id: Mapped[int] = mapped_column(
+        ForeignKey("property_clusters.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    match_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    match_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

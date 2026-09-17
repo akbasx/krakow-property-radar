@@ -9,10 +9,15 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from app.database.conversion import ensure_utc, record_to_listing
-from app.database.models import ListingRecord, RecommendationRecord
+from app.database.models import (
+    ListingRecord,
+    PropertyClusterMember,
+    RecommendationRecord,
+)
+from app.deduplication import ListingSnapshot, select_representative
 from app.filters import FilterDecision, HardFilterEngine
 from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
@@ -100,7 +105,11 @@ class RecommendationService:
         ranked = []
         previous_by_identity = {}
         with self.repository.session_factory() as session:
-            for record in session.scalars(select(ListingRecord)):
+            records = session.scalars(select(ListingRecord)).all()
+            representative_ids = _representative_listing_ids(session, records)
+            for record in records:
+                if record.id not in representative_ids:
+                    continue
                 last_seen = ensure_utc(record.last_seen_at)
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
@@ -294,3 +303,29 @@ def _recommendation_fingerprint(listing):
 def _normalized(value):
     value = unicodedata.normalize("NFKD", value.casefold())
     return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def _representative_listing_ids(session, records):
+    if not inspect(session.get_bind()).has_table("property_cluster_members"):
+        return {record.id for record in records}
+    memberships = session.execute(
+        select(PropertyClusterMember.cluster_id, PropertyClusterMember.listing_id)
+    ).all()
+    by_id = {record.id: record for record in records}
+    clustered_ids = {listing_id for _, listing_id in memberships}
+    selected = {record.id for record in records if record.id not in clustered_ids}
+    by_cluster = {}
+    for cluster_id, listing_id in memberships:
+        if listing_id in by_id:
+            by_cluster.setdefault(cluster_id, []).append(by_id[listing_id])
+    for members in by_cluster.values():
+        snapshots = [
+            ListingSnapshot(
+                record.id,
+                record_to_listing(record),
+                ensure_utc(record.last_seen_at),
+            )
+            for record in members
+        ]
+        selected.add(select_representative(snapshots).database_id)
+    return selected

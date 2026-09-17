@@ -16,7 +16,7 @@ The project has a working Gmail alert pipeline with normalization, hard filterin
 - `app/normalize/`: conversion of source-specific data into a shared internal model
 - `app/filters/`: configurable listing filters
 - `app/scoring/`: opportunity scoring
-- `app/deduplication/`: cross-source duplicate detection
+- `app/deduplication/`: conservative cross-source duplicate assessment and clustering
 - `app/database/`: SQLite persistence and price history
 - `app/scheduler/`: recurring monitoring jobs
 - `app/telegram/`: Telegram notifications
@@ -59,7 +59,12 @@ Ingestion provider
     -> Telegram notification policy
 ```
 
-Ingestion providers expose normalized listings only. The fixture provider supports deterministic local development without networking. Event detection currently compares only `(source, source_listing_id)` and deliberately does not perform cross-portal deduplication. Source access rules are documented in `docs/source_policy.md`.
+Ingestion providers expose normalized listings only. The fixture provider supports
+deterministic local development without networking. Event detection compares
+`(source, source_listing_id)` so each portal's price history remains independent.
+An additional conservative clustering layer can associate probable cross-portal copies
+without replacing those source identities. Source access rules are documented in
+`docs/source_policy.md`.
 
 ## Opportunity score and shortlist
 
@@ -272,6 +277,42 @@ launcher and task documented below. The existing ten-minute alert schedule remai
 independent and unchanged.
 
 The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
+
+## Cross-source duplicate clusters
+
+Normalized source records remain separate so their URLs, portal identities, observation
+history, and price changes are preserved. A conservative, explainable cluster associates
+records only when structured evidence strongly indicates the same physical property.
+Property type, city, area, and room conflicts prevent matching; price or area alone is
+never sufficient. Unknown data is not treated as contradictory data. Probable matches
+require an additional strong signal such as floor, construction year, district, street,
+or exact price agreement.
+
+For live ingestion, a second source record that unambiguously joins an existing property
+cluster does not produce another `NEW` alert. A later real `PRICE_DROP` for that source
+record remains eligible under the normal notification policy. Top Picks and Market
+Benchmark use one deterministic cluster representative: the most complete record, then
+the most recently seen, then the lowest stable database ID. This does not alter scoring,
+ranking, or the underlying source records.
+
+Audit persisted clusters or preview a deterministic rebuild without database writes:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --listing-id 13
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --rebuild
+```
+
+Persisting a rebuild is deliberately explicit:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.duplicate_clusters --rebuild --apply
+```
+
+The clustering result is probabilistic, not proof that two advertisements describe the
+same property. Review the recorded match type, score, and evidence when auditing a
+cluster. The rebuild changes only derived cluster membership and never merges or deletes
+listing rows, creates listing events, or sends notifications.
 
 ## Known inventory market benchmark
 

@@ -49,6 +49,8 @@ def test_database_initialization_creates_required_tables(
         "listing_identity_aliases",
         "listings",
         "price_history",
+        "property_cluster_members",
+        "property_clusters",
         "recommendations",
     }
 

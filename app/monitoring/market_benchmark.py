@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import sessionmaker
 
 from app.analytics import (
@@ -18,7 +18,8 @@ from app.analytics import (
 )
 from app.database import ListingRepository, create_database_engine
 from app.database.conversion import ensure_utc, record_to_listing
-from app.database.models import ListingRecord
+from app.database.models import ListingRecord, PropertyClusterMember
+from app.deduplication import ListingSnapshot, select_representative
 from app.models.property_listing import PropertyType
 
 
@@ -29,6 +30,35 @@ def load_observations(repository: ListingRepository) -> list[InventoryObservatio
         records = session.scalars(
             select(ListingRecord).order_by(ListingRecord.id)
         ).all()
+        memberships = (
+            session.execute(
+                select(
+                    PropertyClusterMember.cluster_id,
+                    PropertyClusterMember.listing_id,
+                )
+            ).all()
+            if inspect(session.get_bind()).has_table("property_cluster_members")
+            else []
+        )
+        records_by_id = {record.id: record for record in records}
+        clustered_ids = {listing_id for _, listing_id in memberships}
+        selected_ids = {record.id for record in records if record.id not in clustered_ids}
+        clusters: dict[int, list[ListingRecord]] = {}
+        for cluster_id, listing_id in memberships:
+            if listing_id in records_by_id:
+                clusters.setdefault(cluster_id, []).append(records_by_id[listing_id])
+        for members in clusters.values():
+            representative = select_representative(
+                [
+                    ListingSnapshot(
+                        record.id,
+                        record_to_listing(record),
+                        ensure_utc(record.last_seen_at),
+                    )
+                    for record in members
+                ]
+            )
+            selected_ids.add(representative.database_id)
         return [
             InventoryObservation(
                 database_id=record.id,
@@ -36,6 +66,7 @@ def load_observations(repository: ListingRepository) -> list[InventoryObservatio
                 last_seen_at=ensure_utc(record.last_seen_at),
             )
             for record in records
+            if record.id in selected_ids
         ]
 
 
