@@ -123,6 +123,7 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     assert "Highly recommended" not in text
     assert "Worth reviewing" not in text
     assert "Ranked #1 of 1 recently seen listings" in text
+    assert f'href="{value.url}"' in text
     messages = []
     service.send([candidate], SimpleNamespace(send_message=messages.append))
     assert len(messages) == 1

@@ -418,7 +418,7 @@ class ListingRepository:
         """Avoid merging two canonical IDs through one lossy fallback identity."""
 
         if not record.source_listing_id.startswith("fallback-"):
-            return True
+            return requested_identity.startswith("fallback-")
         canonical_aliases = set(
             session.scalars(
                 select(ListingIdentityAlias.alias_listing_id).where(

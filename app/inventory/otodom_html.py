@@ -221,12 +221,23 @@ def _listing_link(card: Tag) -> Tag | None:
     for selector in (
         'a[data-cy="listing-item-link"][href]',
         'a[data-testid="listing-item-link"][href]',
-        'a[href*="/pl/oferta/"]',
-        'a[href*="/oferta/"]',
     ):
         link = card.select_one(selector)
         if isinstance(link, Tag):
             return link
+    title_node = next(
+        (
+            node
+            for selector in TITLE_SELECTORS
+            if (node := card.select_one(selector)) is not None
+        ),
+        None,
+    )
+    node = title_node.parent if title_node is not None else None
+    while isinstance(node, Tag) and node is not card:
+        if node.name == "a" and node.has_attr("href"):
+            return node
+        node = node.parent
     return None
 
 

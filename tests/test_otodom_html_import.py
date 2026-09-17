@@ -134,6 +134,85 @@ def test_extensionless_otodom_url_provides_canonical_id() -> None:
     assert listing.source_listing_id == "IDabc123"
 
 
+def test_adjacent_cards_keep_title_address_and_url_together() -> None:
+    result = OtodomHtmlSnapshotParser().parse_html(
+        page(
+            card("IDfirst", title="First home", location="First place"),
+            card("IDsecond", title="Second home", location="Second place"),
+        ),
+        observed_at=OBSERVED_AT,
+    )
+
+    listings = {seed.listing.source_listing_id: seed.listing for seed in result.seeds}
+    assert listings["IDfirst"].title == "First home"
+    assert listings["IDfirst"].description == "First place"
+    assert listings["IDfirst"].url.endswith("przykladowe-IDfirst.html")
+    assert listings["IDsecond"].title == "Second home"
+    assert listings["IDsecond"].description == "Second place"
+    assert listings["IDsecond"].url.endswith("przykladowe-IDsecond.html")
+
+
+def test_gallery_link_cannot_replace_primary_or_title_link() -> None:
+    listing_card = card("IDprimary")
+    gallery = '<a href="/pl/oferta/gallery-IDwrong"><img alt="gallery"></a>'
+    listing_card = listing_card.replace(
+        '<a data-cy="listing-item-link"',
+        f'{gallery}<a data-cy="listing-item-link"',
+    )
+    parser = OtodomHtmlSnapshotParser()
+
+    explicit = parser.parse_html(page(listing_card), observed_at=OBSERVED_AT)
+    title_fallback = parser.parse_html(
+        page(listing_card.replace(' data-cy="listing-item-link"', "")),
+        observed_at=OBSERVED_AT,
+    )
+
+    for result in (explicit, title_fallback):
+        assert result.seeds[0].listing.source_listing_id == "IDprimary"
+        assert result.seeds[0].listing.url.endswith("przykladowe-IDprimary.html")
+
+
+def test_promoted_duplicate_with_same_canonical_id_merges_safely() -> None:
+    regular = card("IDsame")
+    promoted = regular.replace("/pl/oferta/", "/hpr/pl/oferta/")
+
+    result = OtodomHtmlSnapshotParser().parse_html(
+        page(regular, promoted), observed_at=OBSERVED_AT
+    )
+
+    assert len(result.seeds) == 1
+    assert result.duplicates == 1
+    assert result.seeds[0].listing.source_listing_id == "IDsame"
+
+
+def test_distinct_canonical_ids_do_not_merge_through_same_fallback(
+    tmp_path: Path,
+) -> None:
+    seeds = OtodomHtmlSnapshotParser().parse_html(
+        page(card("IDfirst"), card("IDsecond")), observed_at=OBSERVED_AT
+    ).seeds
+    assert seeds[0].alternate_source_listing_ids == (
+        seeds[1].alternate_source_listing_ids
+    )
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'identities.db'}")
+    initialize_database(engine)
+    repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
+
+    for seed in seeds:
+        repository.upsert_seeded_inventory(
+            seed.listing,
+            first_seen_at=OBSERVED_AT,
+            last_seen_at=OBSERVED_AT,
+            alternate_source_listing_ids=seed.alternate_source_listing_ids,
+        )
+
+    assert {item.source_listing_id for item in repository.list_listings()} == {
+        "IDfirst",
+        "IDsecond",
+    }
+    engine.dispose()
+
+
 def test_fallback_identity_is_stable_and_excludes_price() -> None:
     parser = OtodomHtmlSnapshotParser()
     first = parser.parse_html(
