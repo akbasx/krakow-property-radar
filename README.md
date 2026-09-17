@@ -9,6 +9,8 @@ The project currently provides its shared validated data models and YAML search 
 ## Planned architecture
 
 - `app/sources/`: independent adapters for property portals and official feeds
+- `app/ingestion/`: compliant normalized input providers and ingestion orchestration
+- `app/events/`: identity-safe listing change detection
 - `app/normalize/`: conversion of source-specific data into a shared internal model
 - `app/filters/`: configurable listing filters
 - `app/scoring/`: opportunity scoring
@@ -30,6 +32,18 @@ The active `SearchProfile` is loaded and validated from `config/search_profile.y
 Every portal will implement `SourceAdapter` and must return normalized `PropertyListing` objects. This boundary keeps portal-specific response formats out of filtering and other application components. `MockSourceAdapter` supplies deterministic local examples while no real portal integration exists.
 
 `HardFilterEngine` compares normalized listings with the active profile and returns a structured `MATCH`, `REJECT`, or `REVIEW` result with human-readable reasons. A listing with explicitly unavailable required parking is rejected; unknown parking produces `REVIEW` unless another hard rule rejects the listing. The minimum price, preferred areas, construction year, and garden are preferences and do not cause rejection.
+
+The planned processing flow is:
+
+```text
+Ingestion provider
+    -> normalized PropertyListing
+    -> HardFilterEngine
+    -> event detection (NEW / PRICE_DROP / PRICE_INCREASE / UNCHANGED)
+    -> persistence and Telegram later
+```
+
+Ingestion providers expose normalized listings only. The fixture provider supports deterministic local development without networking. Event detection currently compares only `(source, source_listing_id)` and deliberately does not perform cross-portal deduplication. Source access rules are documented in `docs/source_policy.md`.
 
 ## Local development setup
 
