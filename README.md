@@ -119,6 +119,28 @@ Otodom saved-search alerts can be parsed from already-received Gmail content wit
 
 The parser supports apartment and house sale-alert subjects and leaves unavailable features unknown. Until a canonical listing ID is available safely, identity uses a SHA-256 fallback derived from property type, title, raw email location, area, and rooms; price, Gmail identity, and tracking URL are deliberately excluded.
 
+## Gmail monitoring runner
+
+Run the complete Gmail-to-filter pipeline without database writes or Telegram delivery first:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.gmail_runner --dry-run
+```
+
+Override the read-only Gmail search query when needed:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.gmail_runner --dry-run --query "in:anywhere newer_than:1d from:(zapisane-wyszukiwania@alerts.otodom.pl)"
+```
+
+An explicit production run is:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.gmail_runner
+```
+
+Production mode may write accepted observations to SQLite and send Telegram messages according to the existing notification policy. Gmail remains read-only in both modes. Repeated messages are made safe by stable listing identity plus persisted event detection, not by modifying Gmail.
+
 ## Local development setup
 
 Python 3.14 or newer is required.

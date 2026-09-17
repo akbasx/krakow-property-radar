@@ -2,7 +2,7 @@
 
 from app.gmail.auth import GmailAuthenticationError, authenticate_gmail
 from app.gmail.client import GmailClient, GmailClientError, GmailMessageNotFoundError
-from app.gmail.ingestion import GmailEmailIngestionProvider
+from app.gmail.ingestion import GmailEmailIngestionProvider, ParsedEmailResult
 from app.gmail.models import NormalizedEmail
 from app.gmail.normalizer import normalize_gmail_message
 from app.gmail.parsers import (
@@ -24,6 +24,7 @@ __all__ = [
     "GmailSettings",
     "NormalizedEmail",
     "OtodomEmailParser",
+    "ParsedEmailResult",
     "authenticate_gmail",
     "default_email_parsers",
     "normalize_gmail_message",
