@@ -41,6 +41,7 @@ def _add_missing_listing_columns(engine: Engine) -> None:
         "opportunity_scored_at": "DATETIME",
         "translated_title_tr": "TEXT",
         "translation_source_title": "TEXT",
+        "inventory_origin": "VARCHAR(20) NOT NULL DEFAULT 'MONITORED'",
     }
     with engine.begin() as connection:
         for name, sql_type in additions.items():

@@ -87,6 +87,114 @@ Safely score or refresh all existing persisted listings without Gmail access, li
 
 ## Local persistence
 
+### Historical inventory and Top Picks
+
+Pre-existing inventory can be loaded from an authorized JSON or CSV export without
+visiting portal webpages:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.import_inventory --file .\my_inventory.csv
+.\.venv\Scripts\python.exe -m app.monitoring.inventory_status
+```
+
+The import is source-neutral: every row is validated as the same `PropertyListing` used
+by email monitoring, then passes through the existing hard filter, opportunity scorer,
+SQLite persistence, shortlist metadata, and Top Picks selection. It creates no listing
+events, price history, recommendations, Telegram messages, or DeepL requests. Reimporting
+the same `(source, source_listing_id)` updates the snapshot only when its `last_seen_at`
+is at least as recent, so the operation is idempotent.
+
+JSON accepts either a list of flat objects, `{"listings": [...]}`, or rows shaped as
+`{"first_seen_at": "...", "last_seen_at": "...", "listing": {...}}`. CSV uses one
+flat row per listing. The legacy `observed_at` field is accepted as an alias for
+`last_seen_at`. See
+`examples/inventory_import.example.csv` for fake data. Required import fields are:
+
+- `last_seen_at` (or `observed_at`): ISO-8601 timestamp with an offset; this is evidence
+  of when the export most recently saw the listing and controls Top Picks recency
+- `source`, `source_listing_id`, `url`, `title`
+- `transaction_type`, `property_type`, `market_type`
+- `price_pln`, `area_m2`, `rooms`, `city`
+
+`first_seen_at` is optional and defaults to `last_seen_at`; when supplied, it must not
+be later. All other normalized `PropertyListing` fields are optional, including district,
+neighbourhood, coordinates, construction year, condition, parking, garden, balcony,
+terrace, description, seller type, and publication time. CSV numbers and booleans use
+JSON-style values such as `78.5`, `true`, `false`, or `null`.
+
+Rows first created by this command are marked `SEEDED`; rows seen through Gmail or live
+monitoring are marked `MONITORED`. A later monitored observation upgrades a seeded row,
+while a seed import never downgrades monitored evidence. Existing rows from before this
+metadata was introduced migrate conservatively to `MONITORED`. Neither label proves that
+the listing is currently live.
+
+Saved-search email history cannot reliably recover every listing that was already present
+before the alerts were activated. Complete initial inventory therefore requires a
+user-authorized CSV/JSON export, explicitly supplied normalized records, or a documented
+official portal API/feed. Such feeds can construct the same `InventorySeed` objects and
+reuse `InventoryService`; filtering, scoring, shortlist, and Top Picks need no changes.
+The application never silently falls back to scraping portal search results.
+
+Import user-authorized Gmail alert history and preview recent candidates:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.backfill
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --limit 5
+```
+
+Access/compliance: backfill uses the existing official Gmail API with `gmail.readonly`
+and registered email parsers. It never requests portal pages or follows tracking links.
+The default search is `in:anywhere from:(zapisane-wyszukiwania@alerts.otodom.pl)` with
+pagination and no age cutoff. Parser `can_parse()` excludes unrelated account emails.
+Future registered parsers can be used with a broader authorized `--query`; there are
+no placeholder parsers or scraping fallbacks.
+
+Emails are sorted chronologically using their normalized email date. Missing/future
+dates are skipped. Each imported message and its inventory writes commit together in
+an additive `backfill_receipts` table, so retries cannot replay price transitions.
+Older observations can extend first-seen dates but never overwrite newer stored data.
+Price history before an already persisted latest observation is not reconstructed;
+existing price history and translations are preserved. Backfill creates no notification
+events, recommendation records, Telegram messages, or DeepL requests.
+
+Top Picks re-evaluates current hard filters and the existing opportunity scorer, requires
+score >=65 and recent last-seen evidence, and ranks by score, MATCH before REVIEW,
+confirmed features, recency, and source identity. This is known/recently seen inventory,
+not proof of current portal availability. Stale listings remain stored. Historical
+poll-time last-seen values from before this feature remain as recorded; new Gmail
+observations use email timestamps so rereading an old message does not refresh recency.
+
+Optional environment settings (positive integers):
+
+```dotenv
+TOP_PICKS_MAX_AGE_DAYS=30
+TOP_PICKS_RESEND_SCORE_DELTA=10
+TOP_PICKS_COOLDOWN_DAYS=14
+```
+
+Preview is read-only and never calls Telegram or DeepL. It excludes already delivered
+candidates until price decreases, score rises by the configured delta, the tier upgrades
+to HIGHLY_RECOMMENDED, a useful feature becomes confirmed, or the cooldown expires
+while the score remains >=80. Cautions and cached Turkish titles are retained.
+
+Explicit delivery, when desired:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.top_picks --send --limit 5
+```
+
+Delivery stores snapshots in the separate additive `recommendations` table only after
+Telegram succeeds. Normal eligible alerts also record shortlisted deliveries, preventing
+an immediate dedicated Top Pick repeat. Only the small send batch may request missing
+Turkish translations. Normal NEW/PRICE_DROP notification eligibility is unchanged.
+The send command shares the Windows launcher's exclusive lock file to avoid overlapping
+scheduled runs. Run direct Python monitoring commands sequentially. As with any remote
+send followed by a local commit, a crash between delivery and recording can require
+manual reconciliation; Telegram provides no transactional delivery acknowledgment.
+
+A future daily task could run Top Picks at 18:00 local time. No task is registered or
+changed by these commands; the existing ten-minute alert schedule remains intact.
+
 The default local database is `data/property_radar.db`; SQLite database, journal, and WAL files are ignored by Git. Database creation is explicit: create an engine with `create_database_engine()`, call `initialize_database(engine)`, then construct a SQLAlchemy `sessionmaker` and `ListingRepository`.
 
 Each stored listing keeps its original `first_seen_at` and updates `last_seen_at` on every accepted observation. The latest normalized fields are retained. A `price_history` row is added only when the integer PLN price changes; unchanged observations do not duplicate history. The monitoring service persists `MATCH` and `REVIEW` listings while reporting rejected listings as skipped.

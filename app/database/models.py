@@ -72,6 +72,9 @@ class ListingRecord(Base):
     opportunity_scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     translated_title_tr: Mapped[str | None] = mapped_column(Text)
     translation_source_title: Mapped[str | None] = mapped_column(Text)
+    inventory_origin: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="MONITORED"
+    )
 
     price_history: Mapped[list[PriceHistoryRecord]] = relationship(
         back_populates="listing",
@@ -94,3 +97,24 @@ class PriceHistoryRecord(Base):
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     listing: Mapped[ListingRecord] = relationship(back_populates="price_history")
+
+
+class BackfillReceipt(Base):
+    """Atomic receipt for a successfully processed historical email."""
+
+    __tablename__ = "backfill_receipts"
+    message_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RecommendationRecord(Base):
+    """Delivered recommendations, independent of price history."""
+
+    __tablename__ = "recommendations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id"), index=True)
+    recommended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    score: Mapped[int] = mapped_column(Integer)
+    price_pln: Mapped[int] = mapped_column(Integer)
+    tier: Mapped[str] = mapped_column(String(30))
+    features: Mapped[str] = mapped_column(Text)

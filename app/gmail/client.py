@@ -54,8 +54,34 @@ class GmailClient:
                     f"Gmail message was not found: {message_id}"
                 ) from None
             raise GmailClientError("Gmail message retrieval failed.") from None
+
         except Exception:
             raise GmailClientError("Gmail message retrieval failed.") from None
+
+    def iter_message_ids(self, query: str):
+        """Page through authorized search results, rejecting repeated page tokens."""
+
+        token = None
+        tokens: set[str] = set()
+        seen: set[str] = set()
+        while True:
+            try:
+                response = self._service.users().messages().list(
+                    userId="me", q=query, maxResults=500, pageToken=token
+                ).execute()
+                for item in response.get("messages", []):
+                    identity = item["id"]
+                    if identity not in seen:
+                        seen.add(identity)
+                        yield identity
+                token = response.get("nextPageToken")
+                if not token:
+                    return
+                if token in tokens:
+                    raise ValueError("Repeated page token")
+                tokens.add(token)
+            except Exception:
+                raise GmailClientError("Historical Gmail search failed.") from None
 
     def get_profile_email(self) -> str | None:
         """Return the authenticated account address through a harmless profile lookup."""

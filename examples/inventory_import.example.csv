@@ -1,0 +1,2 @@
+first_seen_at,last_seen_at,source,source_listing_id,url,title,transaction_type,property_type,market_type,price_pln,area_m2,rooms,city,district,construction_year,condition,has_parking,has_garden,has_balcony,has_terrace
+2026-08-20T09:00:00+02:00,2026-09-01T12:00:00+02:00,example_export,seed-001,https://example.invalid/property/seed-001,Przykładowe mieszkanie z ogrodem,sale,apartment,secondary,725000,78.5,3,Kraków,Dębniki,2020,modern,true,true,true,false

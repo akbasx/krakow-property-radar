@@ -1,0 +1,248 @@
+"""Offline recommendation policy, delivery, and historical inventory tests."""
+
+import base64
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
+
+from app.config_loader import load_search_profile
+from app.database import ListingRepository, create_database_engine, initialize_database
+from app.database.models import RecommendationRecord
+from app.monitoring.backfill import backfill
+from app.recommendations.formatter import format_recommendation
+from app.recommendations.service import RecommendationService
+from app.sources import MockSourceAdapter
+
+
+@pytest.fixture
+def components(tmp_path):
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'inventory.db'}")
+    initialize_database(engine)
+    repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
+    profile = load_search_profile("config/search_profile.yaml")
+    service = RecommendationService(repository, profile)
+    yield repository, service
+    engine.dispose()
+
+
+def listing(**changes):
+    original = MockSourceAdapter().fetch_listings()[0]
+    values = original.model_dump(exclude={"price_per_m2_pln"})
+    values.update(price_pln=550_000, area_m2=110.0, has_terrace=True)
+    values.update(changes)
+    return type(original).model_validate(values)
+
+
+def test_ranking_recency_rejection_and_limit(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity, changes, age in [
+        ("best", {}, 0), ("tie", {}, 0),
+        ("normal", {"price_pln": 900_000, "area_m2": 60.0}, 0),
+        ("reject", {"has_parking": False}, 0), ("stale", {}, 31),
+    ]:
+        repository.upsert_observation(
+            listing(source_listing_id=identity, **changes),
+            observed_at=now - timedelta(days=age),
+        )
+    candidates = service.candidates(now=now)
+    assert [c.listing.source_listing_id for c in candidates] == ["best", "tie"]
+    assert len(service.candidates(limit=1, now=now)) == 1
+    assert all(c.opportunity.score >= 65 for c in candidates)
+
+
+@pytest.mark.parametrize("change", ["price", "score", "tier", "feature", "cooldown", "small"])
+def test_resend_policy(components, change):
+    repository, service = components
+    now = datetime.now(UTC)
+    value = listing()
+    repository.upsert_observation(value, observed_at=now)
+    candidate = service.candidates(now=now)[0]
+    prior = SimpleNamespace(
+        price_pln=value.price_pln, score=candidate.opportunity.score,
+        features='["has_parking", "has_garden", "has_terrace"]', recommended_at=now,
+    )
+    if change == "price":
+        prior.price_pln += 1
+    elif change == "score":
+        prior.score -= 10
+    elif change == "tier":
+        prior.score = 79
+    elif change == "feature":
+        prior.features = '[]'
+    elif change == "cooldown":
+        prior.recommended_at -= timedelta(days=14)
+    else:
+        prior.score -= 1
+    assert service.improved(candidate, prior, now) is (change != "small")
+
+
+def test_success_records_delivery_failure_does_not(components):
+    repository, service = components
+    repository.upsert_observation(listing())
+    candidates = service.candidates()
+
+    class Sender:
+        def send_message(self, message):
+            raise RuntimeError("offline failure")
+
+    with pytest.raises(RuntimeError):
+        service.send(candidates, Sender())
+    assert len(service.candidates()) == 1
+    messages = []
+    service.send(candidates, SimpleNamespace(send_message=messages.append))
+    assert len(messages) == 1
+    assert service.candidates() == []
+    with repository.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(RecommendationRecord)) == 1
+
+
+def test_cached_translation_preview_and_outside_caution(components):
+    repository, service = components
+    value = listing(city="Wieliczka", price_pln=100_000, area_m2=200.0)
+    repository.upsert_observation(value)
+    repository.save_title_translation(value.source, value.source_listing_id,
+                                      value.title, "Ev <bahçe>")
+    candidate = service.candidates()[0]
+    text = format_recommendation(candidate)
+    assert "🇹🇷 Ev &lt;bahçe&gt;" in text
+    assert "Outside Kraków — distance/value verification required" in text
+    assert "CHECK THIS PROPERTY" in text
+
+
+def message(identity, day, price):
+    html = f'''<div><h2>Valid email listing</h2><p>Kraków, małopolskie</p>
+    <span>{price} zł</span><span>70,00 m²</span><span>2 pokoje</span>
+    <a href="https://clicks.alerts.otodom.pl/x">Zobacz ogłoszenie</a></div>'''
+    return {"id": identity, "payload": {"mimeType": "text/html", "headers": [
+        {"name": "From", "value": "zapisane-wyszukiwania@alerts.otodom.pl"},
+        {"name": "Subject", "value": "Kraków +15km, mieszkania na sprzedaż"},
+        {"name": "Date", "value": f"{day} Sep 2025 12:00:00 +0000"},
+    ], "body": {"data": base64.urlsafe_b64encode(html.encode()).decode()}}}
+
+
+def test_backfill_chronological_idempotent_no_notifications(components):
+    repository, service = components
+    messages = {"new": message("new", 3, "750 000"),
+                "old": message("old", 1, "800 000"),
+                "duplicate": message("duplicate", 2, "800 000"),
+                "unrelated": {"id": "unrelated", "internalDate": "1756728000000"}}
+    client = SimpleNamespace(iter_message_ids=lambda query: iter(messages),
+                             fetch_message=messages.__getitem__)
+    counts = backfill(client, repository, service.filter)
+    assert counts["messages_scanned"] == 4
+    assert counts["parsed"] == 3
+    assert counts["ignored"] == 1
+    rows = repository.list_listings()
+    assert len(rows) == 1
+    assert rows[0].price_pln == 750_000
+    assert len(repository.get_price_history(rows[0].source, rows[0].source_listing_id)) == 1
+    backfill(client, repository, service.filter)
+    assert len(repository.list_listings()) == 1
+    assert len(repository.get_price_history(rows[0].source, rows[0].source_listing_id)) == 1
+    assert service.candidates() == []  # Old mail was not refreshed to today's date.
+    with repository.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(RecommendationRecord)) == 0
+
+
+def test_gmail_pagination():
+    from app.gmail.client import GmailClient
+
+    calls = []
+
+    class API:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def list(self, **kwargs):
+            calls.append(kwargs)
+            return self
+
+        def execute(self):
+            if len(calls) == 1:
+                return {"messages": [{"id": "one"}], "nextPageToken": "next"}
+            return {"messages": [{"id": "one"}, {"id": "two"}]}
+
+    assert list(GmailClient(API()).iter_message_ids("query")) == ["one", "two"]
+    assert calls[1]["pageToken"] == "next"
+
+
+def test_translation_only_on_send_and_failure_falls_back(components):
+    from app.translation.service import TitleTranslationService
+
+    repository, service = components
+    value = listing()
+    repository.upsert_observation(value)
+    calls = []
+
+    class Provider:
+        def translate(self, text, **kwargs):
+            calls.append(text)
+            raise RuntimeError("unavailable")
+
+    translation = TitleTranslationService(repository, Provider())
+    candidates = service.candidates()
+    format_recommendation(candidates[0])
+    assert calls == []
+    messages = []
+    service.send(candidates, SimpleNamespace(send_message=messages.append),
+                 translation=translation)
+    assert calls == [value.title]
+    assert "🇵🇱" in messages[0]
+    assert "🇹🇷" not in messages[0]
+
+
+def test_normal_new_alert_marks_recommendation(components):
+    from app.gmail.ingestion import ParsedEmailResult
+    from app.monitoring.gmail_runner import run_gmail_batch
+    from app.telegram.service import TelegramNotificationService
+
+    repository, service = components
+    value = listing()
+    provider = SimpleNamespace(fetch_email_results=lambda: [ParsedEmailResult(
+        "message", "FakeParser", [value]
+    )])
+    messages = []
+    summary = run_gmail_batch(
+        provider, service.filter, repository,
+        TelegramNotificationService(SimpleNamespace(send_message=messages.append)),
+        dry_run=False,
+    )
+    assert summary.telegram_sent == 1
+    assert len(messages) == 1
+    assert service.candidates() == []
+
+
+def test_preview_cli_is_read_only(components, monkeypatch, capsys, tmp_path):
+    from app.monitoring import top_picks
+
+    repository, service = components
+    repository.upsert_observation(listing())
+    monkeypatch.setattr(top_picks.Path, "is_file", lambda self: True)
+    monkeypatch.setattr(top_picks, "create_database_engine",
+                        lambda *args: repository.session_factory.kw["bind"])
+    assert top_picks.main(["--limit", "1"]) == 0
+    assert "Last Seen" in capsys.readouterr().out
+    assert len(service.candidates()) == 1
+
+
+def test_older_backfill_cannot_overwrite_newer_inventory(components):
+    repository, service = components
+    raw = message("old", 1, "800 000")
+    from app.gmail.normalizer import normalize_gmail_message
+    from app.gmail.parsers import default_email_parsers
+
+    value = default_email_parsers()[0].parse(normalize_gmail_message(raw))[0]
+    value = value.model_copy(update={"price_pln": 700_000})
+    repository.upsert_observation(value)
+    client = SimpleNamespace(iter_message_ids=lambda query: ["old"],
+                             fetch_message=lambda identity: raw)
+    backfill(client, repository, service.filter)
+    assert repository.list_listings()[0].price_pln == 700_000
+    assert repository.get_price_history(value.source, value.source_listing_id) == []

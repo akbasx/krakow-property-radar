@@ -129,12 +129,18 @@ def run_gmail_batch(
                     message = "Normal mode requires persistence and notification services."
                     raise RuntimeError(message)
                 monitoring_result = monitor_provider(
-                    _SingleListingProvider(listing), filter_engine, repository, scorer=scorer
+                    _SingleListingProvider(listing), filter_engine, repository, scorer=scorer,
+                    observed_at=email_result.observed_at,
                 )[0]
                 _record_monitoring_result(summary, monitoring_result)
                 notification_result = notification_service.notify(monitoring_result)
                 if notification_result.sent:
                     summary.telegram_sent += 1
+                    from app.recommendations.service import RecommendationService
+
+                    RecommendationService(repository, filter_engine.profile).record_delivery(
+                        monitoring_result.listing, monitoring_result.opportunity_score
+                    )
                 else:
                     summary.telegram_skipped += 1
             except Exception as error:

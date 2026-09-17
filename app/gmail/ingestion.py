@@ -1,6 +1,7 @@
 """Gmail search-to-parser ingestion without portal-specific assumptions."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from app.gmail.normalizer import normalize_gmail_message
@@ -24,6 +25,7 @@ class ParsedEmailResult:
     parser_name: str | None
     listings: list[PropertyListing]
     errors: list[str] = field(default_factory=list)
+    observed_at: datetime | None = None
 
 
 class GmailEmailIngestionProvider:
@@ -92,6 +94,7 @@ class GmailEmailIngestionProvider:
                     parser_name=matched_parser,
                     listings=parsed_listings,
                     errors=parser_errors,
+                    observed_at=email.sent_at,
                 )
             )
         return results

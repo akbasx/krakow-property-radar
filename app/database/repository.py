@@ -18,6 +18,9 @@ from app.events import ListingEvent, detect_listing_event
 from app.models.property_listing import PropertyListing
 from app.scoring import OpportunityScore, OpportunityTier
 
+MONITORED_ORIGIN = "MONITORED"
+SEEDED_ORIGIN = "SEEDED"
+
 
 @dataclass(frozen=True, slots=True)
 class ShortlistedListing:
@@ -163,6 +166,7 @@ class ListingRepository:
             record = listing_to_record(
                 listing, first_seen_at=timestamp, last_seen_at=timestamp
             )
+            record.inventory_origin = MONITORED_ORIGIN
             session.add(record)
         return detect_listing_event(listing)
 
@@ -189,13 +193,52 @@ class ListingRepository:
         with self.session_factory.begin() as session:
             record = self._find_record(session, listing.source, listing.source_listing_id)
             if record is None:
-                session.add(
-                    listing_to_record(
-                        listing, first_seen_at=timestamp, last_seen_at=timestamp
-                    )
+                record = listing_to_record(
+                    listing, first_seen_at=timestamp, last_seen_at=timestamp
                 )
+                record.inventory_origin = MONITORED_ORIGIN
+                session.add(record)
                 return detect_listing_event(listing)
+            record.inventory_origin = MONITORED_ORIGIN
             return self._update_record(session, record, listing, timestamp)
+
+    def upsert_seeded_inventory(
+        self,
+        listing: PropertyListing,
+        *,
+        first_seen_at: datetime,
+        last_seen_at: datetime,
+    ) -> bool:
+        """Store a seed snapshot without producing events or price history.
+
+        Returns true when the seed created a new identity. A seed never downgrades
+        an identity that has already been observed by monitoring or email.
+        """
+
+        first_timestamp = ensure_utc(first_seen_at)
+        last_timestamp = ensure_utc(last_seen_at)
+        if first_timestamp > last_timestamp:
+            raise ValueError("first_seen_at cannot be later than last_seen_at.")
+        with self.session_factory.begin() as session:
+            record = self._find_record(session, listing.source, listing.source_listing_id)
+            if record is None:
+                record = listing_to_record(
+                    listing,
+                    first_seen_at=first_timestamp,
+                    last_seen_at=last_timestamp,
+                )
+                record.inventory_origin = SEEDED_ORIGIN
+                session.add(record)
+                return True
+            record.first_seen_at = min(
+                ensure_utc(record.first_seen_at), first_timestamp
+            )
+            if last_timestamp >= ensure_utc(record.last_seen_at):
+                update_record_from_listing(record, listing)
+                record.last_seen_at = last_timestamp
+            if not record.inventory_origin:
+                record.inventory_origin = MONITORED_ORIGIN
+            return False
 
     def get_price_history(
         self, source: str, source_listing_id: str
@@ -253,6 +296,9 @@ class ListingRepository:
         observed_at: datetime,
     ) -> ListingEvent:
         previous = record_to_listing(record)
+        record.inventory_origin = MONITORED_ORIGIN
+        if observed_at < ensure_utc(record.last_seen_at):
+            return detect_listing_event(previous, previous)
         event = detect_listing_event(listing, previous)
         if listing.price_pln != previous.price_pln:
             session.add(
@@ -264,5 +310,5 @@ class ListingRepository:
                 )
             )
         update_record_from_listing(record, listing)
-        record.last_seen_at = observed_at
+        record.last_seen_at = max(ensure_utc(record.last_seen_at), observed_at)
         return event

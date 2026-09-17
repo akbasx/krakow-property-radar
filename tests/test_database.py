@@ -44,7 +44,9 @@ def test_database_initialization_creates_required_tables(
 ) -> None:
     engine, _, _ = database
 
-    assert set(inspect(engine).get_table_names()) == {"listings", "price_history"}
+    assert set(inspect(engine).get_table_names()) == {
+        "listings", "price_history", "backfill_receipts", "recommendations"
+    }
 
 
 def test_save_and_retrieve_listing(
@@ -134,6 +136,26 @@ def test_unchanged_observation_updates_last_seen_but_preserves_first_seen(
     assert stored is not None and stored.title == "New metadata"
 
 
+def test_stale_observation_cannot_overwrite_newer_inventory_or_add_history(
+    database: tuple[Engine, sessionmaker[Session], ListingRepository],
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    _, _, repository = database
+    newer_time = datetime(2026, 2, 2, tzinfo=UTC)
+    older_time = newer_time - timedelta(days=1)
+    current = listing_factory(price_pln=800_000, title="Current snapshot")
+    stale = listing_factory(price_pln=850_000, title="Stale snapshot")
+    repository.upsert_observation(current, observed_at=newer_time)
+
+    event = repository.upsert_observation(stale, observed_at=older_time)
+
+    stored = repository.get_listing(current.source, current.source_listing_id)
+    assert event.event_type is ListingEventType.UNCHANGED
+    assert stored is not None
+    assert (stored.price_pln, stored.title) == (800_000, "Current snapshot")
+    assert repository.get_price_history(current.source, current.source_listing_id) == []
+
+
 def test_optional_fields_round_trip_through_property_listing_conversion(
     database: tuple[Engine, sessionmaker[Session], ListingRepository],
     listing_factory: Callable[..., PropertyListing],
@@ -199,4 +221,3 @@ def test_file_database_state_survives_new_engine_and_repository(
 
     assert event.event_type is ListingEventType.UNCHANGED
     second_engine.dispose()
-
