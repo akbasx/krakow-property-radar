@@ -19,7 +19,11 @@ from app.gmail.service import build_gmail_service
 from app.recommendations.lock import delivery_lock
 from app.scoring import OpportunityScorer
 
-DEFAULT_QUERY = "in:anywhere from:(zapisane-wyszukiwania@alerts.otodom.pl)"
+DEFAULT_QUERY = (
+    "in:anywhere {from:zapisane-wyszukiwania@alerts.otodom.pl "
+    "from:powiadomienia@gratka.pl from:powiadomienia@morizon.pl "
+    "from:support@nieruchomosci-online.pl}"
+)
 
 
 def backfill(client, repository, filter_engine, *, query=DEFAULT_QUERY, parsers=None):

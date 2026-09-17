@@ -8,6 +8,9 @@ from app.gmail.normalizer import normalize_gmail_message
 from app.gmail.parsers import (
     DemoEmailParser,
     EmailParser,
+    GratkaEmailParser,
+    MorizonEmailParser,
+    NieruchomosciOnlineEmailParser,
     OtodomEmailParser,
     default_email_parsers,
 )
@@ -22,6 +25,9 @@ __all__ = [
     "GmailMessageNotFoundError",
     "GmailEmailIngestionProvider",
     "GmailSettings",
+    "GratkaEmailParser",
+    "MorizonEmailParser",
+    "NieruchomosciOnlineEmailParser",
     "NormalizedEmail",
     "OtodomEmailParser",
     "ParsedEmailResult",

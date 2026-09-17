@@ -34,7 +34,8 @@ from app.translation import (
 
 DEFAULT_GMAIL_QUERY = (
     "in:anywhere newer_than:7d "
-    "from:(zapisane-wyszukiwania@alerts.otodom.pl)"
+    "{from:zapisane-wyszukiwania@alerts.otodom.pl from:powiadomienia@gratka.pl "
+    "from:powiadomienia@morizon.pl from:support@nieruchomosci-online.pl}"
 )
 DEFAULT_MAX_RESULTS = 20
 DEFAULT_PROFILE_PATH = Path("config/search_profile.yaml")

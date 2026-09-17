@@ -215,5 +215,5 @@ def test_explicit_krakow_component_is_used_instead_of_district() -> None:
 def test_default_registry_contains_otodom_parser() -> None:
     parsers = default_email_parsers()
 
-    assert len(parsers) == 1
     assert isinstance(parsers[0], OtodomEmailParser)
+    assert any(isinstance(parser, OtodomEmailParser) for parser in parsers)

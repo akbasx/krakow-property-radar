@@ -1,0 +1,70 @@
+"""Parse authorized Nieruchomosci-online alert cards without portal access."""
+# ruff: noqa: E501
+
+import re
+
+from bs4 import BeautifulSoup
+
+from app.gmail.models import NormalizedEmail
+from app.gmail.parsers.portal_alerts import canonical_url, listing_from_card, sender_is
+from app.models.property_listing import PropertyListing, PropertyType
+
+NIERUCHOMOSCI_ONLINE_ALERT_ADDRESS = "support@nieruchomosci-online.pl"
+_LISTING_URL = re.compile(r"https://[^\s\"']+nieruchomosci-online\.pl/[^\s\"']*/(\d+)\.html[^\s\"']*", re.IGNORECASE)
+
+
+class NieruchomosciOnlineEmailParser:
+    def can_parse(self, email: NormalizedEmail) -> bool:
+        subject = (email.subject or "").casefold()
+        return sender_is(email, NIERUCHOMOSCI_ONLINE_ALERT_ADDRESS) and "now" in subject and "og\u0142osze" in subject
+
+    def parse(self, email: NormalizedEmail) -> list[PropertyListing]:
+        if not self.can_parse(email) or not email.html_body:
+            return []
+        soup = BeautifulSoup(email.html_body, "html.parser")
+        listings = []
+        seen: set[str] = set()
+        for link in soup.find_all("a", href=True):
+            match = _LISTING_URL.search(link["href"])
+            if match is None or match.group(1) in seen:
+                continue
+            card = _card_for_link(link)
+            if card is None:
+                continue
+            url = canonical_url(link["href"])
+            property_type = PropertyType.APARTMENT if "/mieszkanie" in url else PropertyType.HOUSE if "/dom" in url else None
+            if property_type is None:
+                continue
+            title = next(
+                (
+                    candidate.get_text(" ", strip=True)
+                    for candidate in card.find_all("a", href=True)
+                    if match.group(1) in candidate["href"]
+                    and candidate.get_text(" ", strip=True)
+                ),
+                "",
+            )
+            location = _location(card)
+            listing = listing_from_card(source="nieruchomosci_online", source_listing_id=match.group(1), url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email)
+            if listing is not None:
+                seen.add(match.group(1))
+                listings.append(listing)
+        return listings
+
+
+def _card_for_link(link):
+    for parent in link.parents:
+        if getattr(parent, "name", None) in {"body", "html"}:
+            break
+        text = parent.get_text(" ", strip=True)
+        if "z\u0142" in text and ("m\u00b2" in text or "m2" in text):
+            return parent
+    return None
+
+
+def _location(card) -> str:
+    for element in card.find_all(["a", "p", "div", "span"]):
+        text = element.get_text(" ", strip=True)
+        if re.fullmatch(r"[^,]+,\s*ma\u0142opolskie", text, re.IGNORECASE):
+            return text
+    return ""

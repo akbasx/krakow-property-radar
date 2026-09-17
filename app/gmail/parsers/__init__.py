@@ -1,8 +1,12 @@
 """Independent email parser interfaces and registered implementations."""
+# ruff: noqa: E501
 
 from typing import Protocol
 
 from app.gmail.models import NormalizedEmail
+from app.gmail.parsers.gratka import GratkaEmailParser
+from app.gmail.parsers.morizon import MorizonEmailParser
+from app.gmail.parsers.nieruchomosci_online import NieruchomosciOnlineEmailParser
 from app.gmail.parsers.otodom import OtodomEmailParser
 from app.models.property_listing import PropertyListing
 
@@ -54,12 +58,15 @@ class DemoEmailParser:
 def default_email_parsers() -> list[EmailParser]:
     """Return production parsers in deterministic selection order."""
 
-    return [OtodomEmailParser()]
+    return [OtodomEmailParser(), GratkaEmailParser(), MorizonEmailParser(), NieruchomosciOnlineEmailParser()]
 
 
 __all__ = [
     "DemoEmailParser",
     "EmailParser",
+    "GratkaEmailParser",
+    "MorizonEmailParser",
+    "NieruchomosciOnlineEmailParser",
     "OtodomEmailParser",
     "default_email_parsers",
 ]
