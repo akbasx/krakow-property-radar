@@ -32,17 +32,20 @@ TITLE_SELECTORS = (
     "h3",
 )
 LOCATION_SELECTORS = (
+    '[data-cy="advert-card-address"]',
     '[data-cy="listing-item-location"]',
     '[data-testid="listing-item-location"]',
     '[data-cy="location-label"]',
 )
-PRICE_PATTERN = re.compile(r"([\d\s\u00a0\u202f]+)\s*zł(?:\s|$)", re.IGNORECASE)
+PRICE_PATTERN = re.compile(r"^([\d\s\u00a0\u202f]+)\s*zł$", re.IGNORECASE)
 AREA_PATTERN = re.compile(
     r"([\d\s\u00a0\u202f]+(?:[,.]\d+)?)\s*m²", re.IGNORECASE
 )
 ROOMS_PATTERN = re.compile(r"(\d+)\s*(?:pokój|pokoje|pokoi)", re.IGNORECASE)
-URL_ID_PATTERN = re.compile(r"-(ID[A-Za-z0-9]+)\.html(?:$|[?#])", re.IGNORECASE)
+URL_ID_PATTERN = re.compile(r"-(ID[A-Za-z0-9]+)(?:\.html)?(?:$|[?#])")
 REGION_NAMES = {"małopolskie", "województwo małopolskie"}
+COUNTY_NAMES = {"krakowski", "myślenicki", "proszowicki", "wielicki"}
+STREET_PREFIXES = ("al. ", "aleja ", "os. ", "ul. ", "ulica ")
 
 
 class OtodomHtmlImportError(ValueError):
@@ -167,10 +170,10 @@ def _parse_card(
         None,
     )
     location = _location(card)
-    text = normalize_text(card.get_text(" ", strip=True))
-    price = _parse_price(text)
-    area = _parse_area(text)
-    rooms = _parse_rooms(text)
+    price = _card_price(card)
+    specifications = _card_specifications(card)
+    area = _parse_area(specifications)
+    rooms = _parse_rooms(specifications)
     if link is None or title_node is None or not location:
         return None
     title = normalize_text(title_node.get_text(" ", strip=True))
@@ -234,16 +237,33 @@ def _location(card: Tag) -> str | None:
             value = normalize_text(node.get_text(" ", strip=True))
             if value:
                 return value
-    paragraphs = [normalize_text(node.get_text(" ", strip=True)) for node in card.find_all("p")]
-    return next((value for value in paragraphs if "," in value), None)
+    return None
 
 
 def _parse_price(text: str) -> int | None:
-    match = PRICE_PATTERN.search(text)
+    match = PRICE_PATTERN.fullmatch(normalize_text(text))
     if match is None:
         return None
     digits = re.sub(r"\s", "", match.group(1))
     return int(digits) if digits else None
+
+
+def _card_price(card: Tag) -> int | None:
+    """Read one total price value, never concatenated total and per-square-metre text."""
+    container = card.select_one('[data-cy="listing-item-price"]')
+    if container is None:
+        return None
+    for node in container.find_all(["span", "p"], recursive=True):
+        if value := _parse_price(node.get_text(" ", strip=True)):
+            return value
+    return _parse_price(container.get_text(" ", strip=True))
+
+
+def _card_specifications(card: Tag) -> str:
+    specifications = card.find("dl")
+    if specifications is None:
+        return ""
+    return normalize_text(specifications.get_text(" ", strip=True))
 
 
 def _parse_area(text: str) -> Decimal | None:
@@ -356,13 +376,35 @@ def _city_and_district(location: str) -> tuple[str, str | None]:
         return "", None
     city_index = next(
         (index for index, value in enumerate(components) if value.casefold() == "kraków"),
-        0,
+        None,
     )
+    if city_index is None:
+        meaningful = [
+            index
+            for index, value in enumerate(components)
+            if value.casefold() not in REGION_NAMES | COUNTY_NAMES
+        ]
+        if not meaningful:
+            return "", None
+        city_index = meaningful[0]
+        if len(meaningful) >= 3 or (
+            _looks_like_street(components[city_index]) and len(meaningful) > 1
+        ):
+            city_index = meaningful[1]
     city = components[city_index]
     candidates = [
         value
         for index, value in enumerate(components)
-        if index != city_index and value.casefold() not in REGION_NAMES
+        if index != city_index
+        and value.casefold() not in REGION_NAMES | COUNTY_NAMES
+        and not _looks_like_street(value)
     ]
     district = candidates[-1] if city.casefold() == "kraków" and candidates else None
     return city, district
+
+
+def _looks_like_street(value: str) -> bool:
+    normalized = value.casefold()
+    return any(character.isdigit() for character in value) or normalized.startswith(
+        STREET_PREFIXES
+    )

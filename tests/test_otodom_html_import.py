@@ -22,6 +22,7 @@ def card(
     *,
     title: str = "Przykładowe mieszkanie w Dębnikach",
     price: str = "725 000 zł",
+    price_per_m2: str = "9 235,67 zł/m²",
     location: str = "Kraków, Dębniki",
     include_rooms: bool = True,
     canonical_id: bool = True,
@@ -34,10 +35,10 @@ def card(
       <a data-cy="listing-item-link" href="/pl/oferta/przykladowe{suffix}?tracking=x">
         <h2 data-cy="listing-item-title">{title}</h2>
       </a>
-      <p data-cy="listing-item-location">{location}</p>
-      <span data-cy="listing-item-price">{price}</span>
-      <span>78,5 m²</span>
-      {rooms}
+      <p data-cy="advert-card-address">{location}</p>
+      <div data-cy="listing-item-price"><span>{price}</span><span>{price_per_m2}</span></div>
+      <dl><dt>Liczba pokoi</dt><dd>{rooms}</dd>
+      <dt>Cena za metr kwadratowy</dt><dd>78,5 m²</dd></dl>
     </article>
     """
 
@@ -83,6 +84,54 @@ def test_multiple_duplicate_and_malformed_cards_are_counted() -> None:
     assert len(result.seeds) == 2
     assert result.duplicates == 1
     assert result.failures == 1
+
+
+@pytest.mark.parametrize(
+    ("price", "price_per_m2", "expected"),
+    [
+        ("879 000 zł", "5912,82 zł/m²", 879_000),
+        ("839 000 zł", "12 159,42 zł/m²", 839_000),
+        ("799\u202f000 zł", "9517,57 zł/m²", 799_000),
+    ],
+)
+def test_total_price_is_separate_from_price_per_square_metre(
+    price: str, price_per_m2: str, expected: int
+) -> None:
+    result = OtodomHtmlSnapshotParser().parse_html(
+        page(card(price=price, price_per_m2=price_per_m2)), observed_at=OBSERVED_AT
+    )
+
+    assert result.seeds[0].listing.price_pln == expected
+
+
+@pytest.mark.parametrize(
+    ("location", "expected_city", "expected_district"),
+    [
+        ("Mników, Liszki, krakowski, małopolskie", "Mników", None),
+        ("Dworska 12, Zabierzów, Zabierzów, krakowski, małopolskie", "Zabierzów", None),
+        ("Kosynierów, Goszyce, Kocmyrzów-Luborzyca, krakowski, małopolskie", "Goszyce", None),
+        ("Ruczaj, Ruczaj, Dębniki, Kraków, małopolskie", "Kraków", "Dębniki"),
+    ],
+)
+def test_raw_address_is_preserved_and_city_is_conservative(
+    location: str, expected_city: str, expected_district: str | None
+) -> None:
+    listing = OtodomHtmlSnapshotParser().parse_html(
+        page(card(location=location)), observed_at=OBSERVED_AT
+    ).seeds[0].listing
+
+    assert listing.description == location
+    assert (listing.city, listing.district) == (expected_city, expected_district)
+
+
+def test_extensionless_otodom_url_provides_canonical_id() -> None:
+    html = page(card()).replace("-IDabc123.html", "-IDabc123")
+
+    listing = OtodomHtmlSnapshotParser().parse_html(
+        html, observed_at=OBSERVED_AT
+    ).seeds[0].listing
+
+    assert listing.source_listing_id == "IDabc123"
 
 
 def test_fallback_identity_is_stable_and_excludes_price() -> None:
