@@ -72,6 +72,7 @@ class ListingRecord(Base):
     opportunity_scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     translated_title_tr: Mapped[str | None] = mapped_column(Text)
     translation_source_title: Mapped[str | None] = mapped_column(Text)
+    translation_normalization_version: Mapped[int | None] = mapped_column(Integer)
     inventory_origin: Mapped[str] = mapped_column(
         String(20), nullable=False, default="MONITORED"
     )

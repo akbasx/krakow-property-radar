@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.database import ListingRepository, create_database_engine, initialize_database
+from app.database.models import ListingRecord
 from app.events import detect_listing_event
 from app.filters import FilterDecision, FilterResult
 from app.models.property_listing import PropertyListing
@@ -16,9 +18,12 @@ from app.monitoring import MonitoringResult
 from app.sources import MockSourceAdapter
 from app.telegram import TelegramMessageFormatter, TelegramNotificationService
 from app.translation import (
+    TRANSLATION_NORMALIZATION_VERSION,
     TitleTranslationService,
     TranslationSettings,
     create_translation_provider,
+    deterministic_glossary_title,
+    protect_title,
     test_connection,
 )
 
@@ -48,6 +53,19 @@ class FakeProvider:
         if self.error is not None:
             raise self.error
         return self.result
+
+
+@dataclass
+class EchoProvider:
+    """Provider double that returns protected text unchanged."""
+
+    calls: list[tuple[str, str, str]] = field(default_factory=list)
+
+    def translate(
+        self, text: str, *, source_language: str = "PL", target_language: str = "TR"
+    ) -> str:
+        self.calls.append((text, source_language, target_language))
+        return text
 
 
 @dataclass
@@ -127,6 +145,73 @@ def test_cache_prevents_repeat_and_changed_title_retranslates(
     changed = listing.model_copy(update={"title": "Nowy tytuł"})
     assert service.get_or_translate(changed) == "Bahçeli modern daire"
     assert [call[0] for call in provider.calls] == ["Pierwszy tytuł", "Nowy tytuł"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("1 MP", "1 park yeri"),
+        ("2 mp", "2 park yeri"),
+        ("2 M.P.", "2 park yeri"),
+        ("MP", "park yeri"),
+        ("3 miejsca postojowe", "3 park yeri"),
+        ("garaż podziemny", "yer altı garajı"),
+        ("bez PCC", "PCC vergisi yok"),
+        ("0 % prowizji", "komisyonsuz"),
+        ("poddasze do adaptacji", "dönüşüme uygun çatı katı"),
+        ("stan deweloperski", "geliştirici teslim durumu"),
+        ("do remontu", "tadilat gerekli"),
+        ("po remoncie", "yenilenmiş"),
+        ("komórka lokatorska", "depo alanı"),
+    ],
+)
+def test_real_estate_glossary_terms(source: str, expected: str) -> None:
+    assert deterministic_glossary_title(source) == expected
+
+
+def test_glossary_protects_critical_title_during_provider_translation(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    title = "Dwupoziomowe | Z ogrodem | 2 km od Krakowa | 2 MP"
+    provider = EchoProvider()
+
+    translated = TitleTranslationService(FakeCache(), provider).get_or_translate(
+        listing_factory(title=title)
+    )
+
+    assert translated == "Dubleks | Bahçeli | Krakow'a 2 km | 2 park yeri"
+    assert "yatak odalı" not in translated
+    assert "2 MP" not in provider.calls[0][0]
+    assert provider.calls[0][0].count("__KPR_GLOSSARY_") == 4
+
+
+def test_missing_provider_placeholder_falls_back_to_safe_glossary_output(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    provider = FakeProvider(result="İki katlı | 2 yatak odalı")
+    title = "Dwupoziomowe | 2 MP"
+
+    translated = TitleTranslationService(FakeCache(), provider).get_or_translate(
+        listing_factory(title=title)
+    )
+
+    assert translated == "Dubleks | 2 park yeri"
+    assert "yatak odalı" not in translated
+
+
+def test_glossary_preserves_numeric_property_facts() -> None:
+    title = "230 m2 ogrodu | 5 pokoi | 12 min od Centrum"
+    assert deterministic_glossary_title(title) == (
+        "230 m² bahçe | 5 oda | Merkeze 12 dk"
+    )
+
+
+def test_placeholder_collision_does_not_replace_original_text() -> None:
+    title = "__KPR_GLOSSARY_000__ | 1 MP"
+    protected = protect_title(title)
+
+    assert protected.text.startswith("__KPR_GLOSSARY_000__")
+    assert deterministic_glossary_title(title) == "__KPR_GLOSSARY_000__ | 1 park yeri"
 
 
 @pytest.mark.parametrize(
@@ -240,6 +325,18 @@ def test_repository_stores_translation_separately_and_title_change_invalidates_c
     assert repository.get_title_translation(
         listing.source, listing.source_listing_id, listing.title
     ) == "Türkçe başlık"
+    with repository.session_factory.begin() as session:
+        record = session.scalar(select(ListingRecord))
+        assert record is not None
+        assert record.translation_normalization_version == (
+            TRANSLATION_NORMALIZATION_VERSION
+        )
+        record.translation_normalization_version = (
+            TRANSLATION_NORMALIZATION_VERSION - 1
+        )
+    assert repository.get_title_translation(
+        listing.source, listing.source_listing_id, listing.title
+    ) is None
 
     changed = listing.model_copy(update={"title": "Zmieniony tytuł"})
     repository.upsert_observation(changed)

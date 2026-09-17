@@ -5,6 +5,7 @@ from typing import Protocol
 
 from app.models.property_listing import PropertyListing
 from app.translation.base import TranslationProvider
+from app.translation.real_estate_glossary import protect_title, restore_title
 
 LOGGER = logging.getLogger(__name__)
 
@@ -45,9 +46,11 @@ class TitleTranslationService:
         if cached is not None or self._provider is None:
             return cached
         try:
-            translated = self._provider.translate(
-                listing.title, source_language="PL", target_language="TR"
+            protected = protect_title(listing.title)
+            provider_output = self._provider.translate(
+                protected.text, source_language="PL", target_language="TR"
             )
+            translated = restore_title(provider_output, protected)
             self._cache.save_title_translation(
                 listing.source,
                 listing.source_listing_id,

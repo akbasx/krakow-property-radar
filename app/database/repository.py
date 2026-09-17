@@ -17,6 +17,7 @@ from app.database.models import ListingIdentityAlias, ListingRecord, PriceHistor
 from app.events import ListingEvent, detect_listing_event
 from app.models.property_listing import PropertyListing
 from app.scoring import OpportunityScore, OpportunityTier
+from app.translation.real_estate_glossary import TRANSLATION_NORMALIZATION_VERSION
 
 MONITORED_ORIGIN = "MONITORED"
 SEEDED_ORIGIN = "SEEDED"
@@ -84,7 +85,12 @@ class ListingRepository:
 
         with self.session_factory() as session:
             record = self._find_record(session, source, source_listing_id)
-            if record is None or record.translation_source_title != original_title:
+            if (
+                record is None
+                or record.translation_source_title != original_title
+                or record.translation_normalization_version
+                != TRANSLATION_NORMALIZATION_VERSION
+            ):
                 return None
             return record.translated_title_tr
 
@@ -105,6 +111,7 @@ class ListingRepository:
                 raise ValueError("Cannot cache a translation for a stale listing title.")
             record.translation_source_title = original_title
             record.translated_title_tr = translated_title_tr
+            record.translation_normalization_version = TRANSLATION_NORMALIZATION_VERSION
 
     def save_opportunity_score(
         self,
@@ -208,6 +215,8 @@ class ListingRepository:
             translated_title_tr=(
                 record.translated_title_tr
                 if record.translation_source_title == record.title
+                and record.translation_normalization_version
+                == TRANSLATION_NORMALIZATION_VERSION
                 else None
             ),
         )

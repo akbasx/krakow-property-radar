@@ -16,6 +16,7 @@ from app.database.models import ListingRecord, RecommendationRecord
 from app.filters import FilterDecision, HardFilterEngine
 from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
+from app.translation.real_estate_glossary import TRANSLATION_NORMALIZATION_VERSION
 
 
 class RecommendationCategory(StrEnum):
@@ -119,6 +120,8 @@ class RecommendationService:
                         last_seen,
                         record.translated_title_tr
                         if record.translation_source_title == listing.title
+                        and record.translation_normalization_version
+                        == TRANSLATION_NORMALIZATION_VERSION
                         else None,
                         category or RecommendationCategory.BEST_AVAILABLE,
                     )
