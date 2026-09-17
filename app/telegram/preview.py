@@ -20,6 +20,7 @@ from app.telegram.service import TelegramNotificationService
 def _monitoring_result(
     listing: PropertyListing,
     previous: PropertyListing | None = None,
+    translated_title_tr: str | None = None,
 ) -> MonitoringResult:
     filter_result = FilterResult(FilterDecision.MATCH, listing, [])
     return MonitoringResult(
@@ -28,6 +29,7 @@ def _monitoring_result(
         listing_event=detect_listing_event(listing, previous),
         persistence_skipped=False,
         persistence_skip_reason=None,
+        translated_title_tr=translated_title_tr,
     )
 
 
@@ -48,6 +50,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Preview persisted listings as NEW without sending",
     )
+    parser.add_argument(
+        "--translated-title-tr",
+        help="Use a local fake Turkish title in the non-persisted preview",
+    )
     arguments = parser.parse_args(argv)
     if arguments.persisted:
         _preview_persisted()
@@ -57,8 +63,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     previous = _with_price(listing, 949_000)
     service = TelegramNotificationService(dry_run=True)
 
-    new_preview = service.notify(_monitoring_result(listing))
-    drop_preview = service.notify(_monitoring_result(listing, previous))
+    new_preview = service.notify(
+        _monitoring_result(listing, translated_title_tr=arguments.translated_title_tr)
+    )
+    drop_preview = service.notify(
+        _monitoring_result(
+            listing,
+            previous,
+            translated_title_tr=arguments.translated_title_tr,
+        )
+    )
 
     print("=== NEW ALERT PREVIEW ===")
     print(new_preview.rendered_message)

@@ -26,6 +26,11 @@ from app.monitoring.service import MonitoringResult, monitor_provider
 from app.scoring import OpportunityScorer, OpportunityTier
 from app.telegram import TelegramClient, TelegramNotificationService, TelegramSettings
 from app.telegram.policy import NotificationPolicy
+from app.translation import (
+    TitleTranslationService,
+    TranslationSettings,
+    create_translation_provider,
+)
 
 DEFAULT_GMAIL_QUERY = (
     "in:anywhere newer_than:7d "
@@ -259,8 +264,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             initialize_database(engine)
             repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
             telegram_settings = TelegramSettings.from_environment()
+            translation_settings = TranslationSettings.from_environment()
+            translation_service = TitleTranslationService(
+                repository,
+                create_translation_provider(translation_settings),
+            )
             notification_service = TelegramNotificationService(
-                TelegramClient(telegram_settings)
+                TelegramClient(telegram_settings),
+                translation_service=translation_service,
             )
 
         summary = run_gmail_batch(

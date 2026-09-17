@@ -29,11 +29,18 @@ def format_shortlist(repository: ListingRepository, *, min_score: int, limit: in
                     f"{listing.area_m2:g} m²",
                     str(listing.rooms),
                     listing.source,
-                    " ".join(listing.title.split()),
+                    _display_title(listing.title, row.translated_title_tr),
                 )
             )
         )
     return "\n".join(lines)
+
+
+def _display_title(original: str, translated: str | None) -> str:
+    original = " ".join(original.split())
+    if translated is None:
+        return f"🇵🇱 {original}"
+    return f"🇵🇱 {original} / 🇹🇷 {' '.join(translated.split())}"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

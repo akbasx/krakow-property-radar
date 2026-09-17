@@ -39,6 +39,8 @@ def _add_missing_listing_columns(engine: Engine) -> None:
         "scoring_reasons": "TEXT",
         "scoring_cautions": "TEXT",
         "opportunity_scored_at": "DATETIME",
+        "translated_title_tr": "TEXT",
+        "translation_source_title": "TEXT",
     }
     with engine.begin() as connection:
         for name, sql_type in additions.items():

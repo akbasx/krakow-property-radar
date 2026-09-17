@@ -46,7 +46,7 @@ class TelegramMessageFormatter:
         listing = event.current_listing
         sections = [
             heading,
-            f"📍 {escape(self._location(listing))}\n{escape(_clean_text(listing.title))}",
+            f"📍 {escape(self._location(listing))}\n{self._title_section(result)}",
             price_section,
             self._core_metrics(listing),
         ]
@@ -64,6 +64,13 @@ class TelegramMessageFormatter:
             f"Source: {escape(_source_name(listing.source))}"
         )
         return "\n\n".join(sections)
+
+    @staticmethod
+    def _title_section(result: MonitoringResult) -> str:
+        lines = [f"🇵🇱 {escape(_clean_text(result.listing.title))}"]
+        if result.translated_title_tr:
+            lines.append(f"🇹🇷 {escape(_clean_text(result.translated_title_tr))}")
+        return "\n".join(lines)
 
     @staticmethod
     def _shortlist_section(result: MonitoringResult) -> str:

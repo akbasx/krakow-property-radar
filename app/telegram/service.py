@@ -1,12 +1,13 @@
 """Notification orchestration kept separate from monitoring."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from app.events.models import ListingEventType
 from app.monitoring.service import MonitoringResult
 from app.telegram.formatter import TelegramMessageFormatter
 from app.telegram.policy import NotificationPolicy
+from app.translation.service import TitleTranslationService
 
 
 class MessageSender(Protocol):
@@ -37,11 +38,13 @@ class TelegramNotificationService:
         dry_run: bool = False,
         policy: NotificationPolicy | None = None,
         formatter: TelegramMessageFormatter | None = None,
+        translation_service: TitleTranslationService | None = None,
     ) -> None:
         self._client = client
         self._dry_run = dry_run
         self._policy = policy or NotificationPolicy()
         self._formatter = formatter or TelegramMessageFormatter()
+        self._translation_service = translation_service
 
     def notify(self, monitoring_result: MonitoringResult) -> NotificationResult:
         """Notify for an eligible result or return a structured skip."""
@@ -57,6 +60,13 @@ class TelegramNotificationService:
                 event_type=event_type,
             )
 
+        if self._translation_service is not None:
+            translated_title = self._translation_service.get_or_translate(
+                monitoring_result.listing
+            )
+            monitoring_result = replace(
+                monitoring_result, translated_title_tr=translated_title
+            )
         message = self._formatter.format(monitoring_result)
         if self._dry_run:
             return NotificationResult(

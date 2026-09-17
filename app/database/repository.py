@@ -29,6 +29,7 @@ class ShortlistedListing:
     reasons: list[str]
     cautions: list[str]
     updated_at: datetime
+    translated_title_tr: str | None
 
 
 class ListingRepository:
@@ -52,6 +53,35 @@ class ListingRepository:
                 ListingRecord.source, ListingRecord.source_listing_id
             )
             return [record_to_listing(record) for record in session.scalars(statement)]
+
+    def get_title_translation(
+        self, source: str, source_listing_id: str, original_title: str
+    ) -> str | None:
+        """Return a Turkish title only when it belongs to the exact current title."""
+
+        with self.session_factory() as session:
+            record = self._find_record(session, source, source_listing_id)
+            if record is None or record.translation_source_title != original_title:
+                return None
+            return record.translated_title_tr
+
+    def save_title_translation(
+        self,
+        source: str,
+        source_listing_id: str,
+        original_title: str,
+        translated_title_tr: str,
+    ) -> None:
+        """Cache one translation separately from the authoritative listing title."""
+
+        with self.session_factory.begin() as session:
+            record = self._find_record(session, source, source_listing_id)
+            if record is None:
+                raise LookupError(f"Listing not found: {(source, source_listing_id)!r}")
+            if record.title != original_title:
+                raise ValueError("Cannot cache a translation for a stale listing title.")
+            record.translation_source_title = original_title
+            record.translated_title_tr = translated_title_tr
 
     def save_opportunity_score(
         self,
@@ -116,6 +146,11 @@ class ListingRepository:
             reasons=json.loads(record.scoring_reasons or "[]"),
             cautions=json.loads(record.scoring_cautions or "[]"),
             updated_at=ensure_utc(record.opportunity_scored_at),
+            translated_title_tr=(
+                record.translated_title_tr
+                if record.translation_source_title == record.title
+                else None
+            ),
         )
 
     def save_new_listing(

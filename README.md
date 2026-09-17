@@ -95,6 +95,29 @@ Each stored listing keeps its original `first_seen_at` and updates `last_seen_at
 
 Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when their filter decision is `MATCH` or `REVIEW`. Rejected listings, unchanged prices, price increases, and missing events remain silent.
 
+### Optional Polish-to-Turkish title translation
+
+The original Polish portal title remains authoritative and is never replaced. For an eligible `NEW` or `PRICE_DROP` notification, the application can add a separately stored Turkish title beneath it. Translation does not affect listing identity, filtering, scoring, persistence events, or notification eligibility.
+
+The supported production provider is the official DeepL API. Configure it only through ignored local environment settings or `.env`:
+
+```dotenv
+TRANSLATION_PROVIDER=deepl
+DEEPL_API_KEY=<your-key>
+# Optional for DeepL Pro or another official DeepL API base URL:
+DEEPL_API_URL=https://api-free.deepl.com
+```
+
+Never commit the key or a populated `.env`. If the provider or key is absent, translation is disabled gracefully and Polish-only notifications continue. Provider failures are logged as sanitized warnings and do not prevent persistence, event detection, or Telegram delivery.
+
+Successful translations are cached in SQLite with the exact original title. An unchanged title reuses its cached Turkish text; a changed Polish title is translated again and cannot reuse a stale translation. Rejected, unchanged, and price-increase listings do not make translation calls solely for Telegram. Read-only shortlist output may display an existing cached translation but never requests one.
+
+Preview the bilingual layout locally with fake text and no provider call, event mutation, or Telegram delivery:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.telegram.preview --translated-title-tr "Bahçeli modern daire"
+```
+
 Preview both supported alert formats locally with no credentials and no network calls:
 
 ```powershell

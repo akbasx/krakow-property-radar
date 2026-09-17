@@ -70,6 +70,8 @@ class ListingRecord(Base):
     scoring_reasons: Mapped[str | None] = mapped_column(Text)
     scoring_cautions: Mapped[str | None] = mapped_column(Text)
     opportunity_scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    translated_title_tr: Mapped[str | None] = mapped_column(Text)
+    translation_source_title: Mapped[str | None] = mapped_column(Text)
 
     price_history: Mapped[list[PriceHistoryRecord]] = relationship(
         back_populates="listing",

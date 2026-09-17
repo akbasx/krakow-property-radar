@@ -21,6 +21,7 @@ class MonitoringResult:
     persistence_skipped: bool
     persistence_skip_reason: str | None
     opportunity_score: OpportunityScore | None = None
+    translated_title_tr: str | None = None
 
 
 def monitor_provider(
