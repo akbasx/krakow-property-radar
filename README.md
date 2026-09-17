@@ -25,6 +25,12 @@ The project currently provides its shared validated data models and YAML search 
 
 The active `SearchProfile` is loaded and validated from `config/search_profile.yaml`. Change search criteria in that YAML file rather than hardcoding them in Python. The structure is designed so additional profile files can be introduced later; only one active profile is included now. Construction year and garden settings are preferences, while the required criteria remain explicit in the profile.
 
+## Source and filtering pipeline
+
+Every portal will implement `SourceAdapter` and must return normalized `PropertyListing` objects. This boundary keeps portal-specific response formats out of filtering and other application components. `MockSourceAdapter` supplies deterministic local examples while no real portal integration exists.
+
+`HardFilterEngine` compares normalized listings with the active profile and returns a structured `MATCH`, `REJECT`, or `REVIEW` result with human-readable reasons. A listing with explicitly unavailable required parking is rejected; unknown parking produces `REVIEW` unless another hard rule rejects the listing. The minimum price, preferred areas, construction year, and garden are preferences and do not cause rejection.
+
 ## Local development setup
 
 Python 3.14 or newer is required.

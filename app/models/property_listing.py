@@ -13,6 +13,13 @@ class PropertyType(StrEnum):
     HOUSE = "house"
 
 
+class TransactionType(StrEnum):
+    """Normalized property transaction categories."""
+
+    SALE = "sale"
+    RENT = "rent"
+
+
 class MarketType(StrEnum):
     """Normalized real-estate market categories."""
 
@@ -50,6 +57,7 @@ class PropertyListing(BaseModel):
     url: str = Field(min_length=1)
 
     title: str = Field(min_length=1)
+    transaction_type: TransactionType
     property_type: PropertyType
     market_type: MarketType
     price_pln: int = Field(gt=0, strict=True)
@@ -86,4 +94,3 @@ class PropertyListing(BaseModel):
         """Return the listing price per square metre, rounded to grosz precision."""
 
         return round(self.price_pln / self.area_m2, 2)
-

@@ -6,6 +6,7 @@ from app.models.property_listing import (
     PropertyListing,
     PropertyType,
     SellerType,
+    TransactionType,
 )
 from app.models.search_profile import SearchProfile
 
@@ -16,5 +17,5 @@ __all__ = [
     "PropertyType",
     "SearchProfile",
     "SellerType",
+    "TransactionType",
 ]
-

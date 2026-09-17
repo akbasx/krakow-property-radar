@@ -14,6 +14,7 @@ def listing_data() -> dict[str, object]:
         "source_listing_id": "listing-123",
         "url": "https://example.test/listing-123",
         "title": "Apartment in Dębniki",
+        "transaction_type": "sale",
         "property_type": "apartment",
         "market_type": "secondary",
         "price_pln": 750_000,
@@ -81,4 +82,3 @@ def test_invalid_enum_value_is_rejected(field: str, value: str) -> None:
 
     with pytest.raises(ValidationError):
         PropertyListing.model_validate(data)
-

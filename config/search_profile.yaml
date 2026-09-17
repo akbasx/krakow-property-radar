@@ -17,8 +17,8 @@ preferred_region_description:
   - south-west Kraków
 
 price:
-  min_pln: 500000
-  max_pln: 1000000
+  preferred_min_pln: 500000
+  hard_max_pln: 1000000
 
 area:
   min_m2: 60
@@ -49,4 +49,3 @@ condition:
     - new
     - modern
     - fully_renovated
-

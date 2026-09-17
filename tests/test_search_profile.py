@@ -19,7 +19,7 @@ def valid_profile_data() -> dict[str, object]:
         "location": {"city": "Kraków", "outside_city_allowed": False},
         "preferred_areas": [],
         "preferred_region_description": [],
-        "price": {"min_pln": 500_000, "max_pln": 1_000_000},
+        "price": {"preferred_min_pln": 500_000, "hard_max_pln": 1_000_000},
         "area": {"min_m2": 60.0},
         "rooms": {"min": 3},
         "property_types": ["apartment", "house"],
@@ -45,7 +45,7 @@ def test_real_search_profile_loads() -> None:
 
 def test_price_minimum_cannot_exceed_maximum() -> None:
     data = valid_profile_data()
-    data["price"] = {"min_pln": 1_000_001, "max_pln": 1_000_000}
+    data["price"] = {"preferred_min_pln": 1_000_001, "hard_max_pln": 1_000_000}
 
     with pytest.raises(ValidationError, match="cannot exceed"):
         SearchProfile.model_validate(data)
@@ -84,4 +84,3 @@ def test_invalid_yaml_values_raise_validation_error(tmp_path: Path) -> None:
 
     with pytest.raises(ValidationError):
         load_search_profile(config_path)
-

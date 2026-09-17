@@ -1,22 +1,19 @@
 """Validated models for YAML-based property search profiles."""
 
-from enum import StrEnum
-
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.property_listing import MarketType, PropertyCondition, PropertyType
+from app.models.property_listing import (
+    MarketType,
+    PropertyCondition,
+    PropertyType,
+    TransactionType,
+)
 
 
 class StrictModel(BaseModel):
     """Base model that rejects unknown configuration keys."""
 
     model_config = ConfigDict(extra="forbid")
-
-
-class TransactionType(StrEnum):
-    """Supported property transaction types."""
-
-    SALE = "sale"
 
 
 class TransactionConfig(StrictModel):
@@ -29,13 +26,13 @@ class LocationConfig(StrictModel):
 
 
 class PriceConfig(StrictModel):
-    min_pln: int = Field(gt=0, strict=True)
-    max_pln: int = Field(gt=0, strict=True)
+    preferred_min_pln: int = Field(gt=0, strict=True)
+    hard_max_pln: int = Field(gt=0, strict=True)
 
     @model_validator(mode="after")
     def validate_range(self) -> PriceConfig:
-        if self.min_pln > self.max_pln:
-            raise ValueError("price.min_pln cannot exceed price.max_pln")
+        if self.preferred_min_pln > self.hard_max_pln:
+            raise ValueError("price.preferred_min_pln cannot exceed price.hard_max_pln")
         return self
 
 
