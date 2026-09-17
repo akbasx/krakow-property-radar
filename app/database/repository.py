@@ -29,6 +29,15 @@ class ListingRepository:
             record = self._find_record(session, source, source_listing_id)
             return record_to_listing(record) if record is not None else None
 
+    def list_listings(self) -> list[PropertyListing]:
+        """Return all latest normalized listings in stable identity order."""
+
+        with self.session_factory() as session:
+            statement = select(ListingRecord).order_by(
+                ListingRecord.source, ListingRecord.source_listing_id
+            )
+            return [record_to_listing(record) for record in session.scalars(statement)]
+
     def save_new_listing(
         self, listing: PropertyListing, *, observed_at: datetime | None = None
     ) -> ListingEvent:
@@ -142,4 +151,3 @@ class ListingRepository:
         update_record_from_listing(record, listing)
         record.last_seen_at = observed_at
         return event
-

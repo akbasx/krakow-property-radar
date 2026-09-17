@@ -10,7 +10,7 @@ class TelegramDeliveryError(RuntimeError):
 
 
 class TelegramClient:
-    """Send plain-text messages through the Telegram Bot API."""
+    """Send HTML-formatted messages through the Telegram Bot API."""
 
     def __init__(
         self,
@@ -27,7 +27,12 @@ class TelegramClient:
         """Send one message, converting transport and API errors safely."""
 
         url = f"https://api.telegram.org/bot{self._settings.bot_token}/sendMessage"
-        payload = {"chat_id": self._settings.chat_id, "text": text}
+        payload = {
+            "chat_id": self._settings.chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": False},
+        }
         try:
             if self._http_client is None:
                 with httpx.Client(timeout=self._timeout) as client:

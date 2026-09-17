@@ -76,6 +76,12 @@ Preview both supported alert formats locally with no credentials and no network 
 .\.venv\Scripts\python.exe -m app.telegram.preview
 ```
 
+Preview currently persisted listings with current filter reasons, still without sending:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.telegram.preview --persisted
+```
+
 Future live delivery requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Store them in local environment variables or `.env`; never commit `.env`. Live connectivity is an explicit manual action through `python -m app.telegram.test_connection` and never runs automatically.
 
 ## Gmail alert ingestion

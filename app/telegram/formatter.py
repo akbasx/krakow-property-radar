@@ -1,19 +1,28 @@
-"""Plain-text Telegram alert formatting."""
+"""Compact, HTML-safe Telegram property alert formatting."""
+
+from decimal import Decimal
+from html import escape
 
 from app.events.models import ListingEventType
+from app.filters.hard_filter import FilterDecision
 from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
 
+PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
+OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
+
 
 class TelegramMessageFormatter:
-    """Render supported monitoring events without Telegram parse modes."""
+    """Render supported monitoring events as safe Telegram HTML."""
 
     def format(self, result: MonitoringResult) -> str:
         event = result.listing_event
         if event is None:
             raise ValueError("Cannot format a notification without a listing event.")
+
+        status = result.filter_result.decision.value
         if event.event_type is ListingEventType.NEW:
-            heading = "🏠 NEW PROPERTY"
+            heading = f"🏠 NEW • {status}"
             price_section = f"💰 {event.current_price_pln:,} PLN"
         elif event.event_type is ListingEventType.PRICE_DROP:
             if (
@@ -22,14 +31,12 @@ class TelegramMessageFormatter:
                 or event.percentage_price_difference is None
             ):
                 raise ValueError("PRICE_DROP event is missing price difference data.")
-            heading = "💰 PRICE DROP"
+            heading = f"📉 PRICE DROP • {status}"
             price_section = "\n".join(
                 [
-                    f"Previous: {event.previous_price_pln:,} PLN",
-                    f"Current: {event.current_price_pln:,} PLN",
-                    "Drop: "
-                    f"{event.absolute_price_difference_pln:,} PLN "
-                    f"({event.percentage_price_difference:.2f}%)",
+                    f"📉 {event.previous_price_pln:,} → {event.current_price_pln:,} PLN",
+                    f"↓ {event.absolute_price_difference_pln:,} PLN "
+                    f"({_format_percentage(event.percentage_price_difference)}%)",
                 ]
             )
         else:
@@ -38,39 +45,84 @@ class TelegramMessageFormatter:
         listing = event.current_listing
         sections = [
             heading,
-            self._location(listing),
-            listing.title,
+            f"📍 {escape(self._location(listing))}\n{escape(_clean_text(listing.title))}",
             price_section,
-            "\n".join(self._property_details(listing)),
-            f"Filter: {result.filter_result.decision.value}\nSource: {listing.source}",
-            f"Open listing:\n{listing.url}",
+            self._core_metrics(listing),
         ]
+        optional_features = self._optional_features(listing)
+        if optional_features:
+            sections.append(optional_features)
+        review_section = self._review_section(result)
+        if review_section:
+            sections.append(review_section)
+        sections.append(
+            f'<a href="{escape(listing.url, quote=True)}">🔎 View listing</a>\n'
+            f"Source: {escape(_source_name(listing.source))}"
+        )
         return "\n\n".join(sections)
 
     @staticmethod
     def _location(listing: PropertyListing) -> str:
         if listing.district:
-            return f"{listing.district}, {listing.city}"
-        return listing.city
+            return f"{_clean_text(listing.district)}, {_clean_text(listing.city)}"
+        return _clean_text(listing.city)
 
     @staticmethod
-    def _property_details(listing: PropertyListing) -> list[str]:
-        details = [
-            f"📐 {listing.area_m2:.1f} m²",
-            f"📊 {listing.price_per_m2_pln:,.2f} PLN/m²",
-            f"🚪 {listing.rooms} rooms",
-            f"🚗 Parking: {TelegramMessageFormatter._yes_no_unknown(listing.has_parking)}",
-            f"🌿 Garden: {TelegramMessageFormatter._yes_no_unknown(listing.has_garden)}",
-        ]
+    def _core_metrics(listing: PropertyListing) -> str:
+        area = _format_decimal(listing.area_m2)
+        return "\n".join(
+            [
+                f"📐 {area} m² • {listing.price_per_m2_pln:,.0f} PLN/m²",
+                f"🛏 {listing.rooms} rooms",
+            ]
+        )
+
+    @staticmethod
+    def _optional_features(listing: PropertyListing) -> str:
+        features: list[str] = []
+        if listing.has_parking is True:
+            features.append("🚗 Parking")
+        if listing.has_garden is True:
+            features.append("🌿 Garden")
+        if listing.has_balcony is True:
+            features.append("Balcony")
+        if listing.has_terrace is True:
+            features.append("Terrace")
         if listing.construction_year is not None:
-            details.append(f"🏗 Built: {listing.construction_year}")
-        return details
+            features.append(f"Built {listing.construction_year}")
+        return " • ".join(features)
 
     @staticmethod
-    def _yes_no_unknown(value: bool | None) -> str:
-        if value is True:
-            return "Yes"
-        if value is False:
-            return "No"
-        return "Unknown"
+    def _review_section(result: MonitoringResult) -> str:
+        if result.filter_result.decision is not FilterDecision.REVIEW:
+            return ""
+        reasons = [_present_review_reason(reason) for reason in result.filter_result.reasons]
+        reasons = [reason for reason in reasons if reason]
+        if not reasons:
+            return ""
+        bullets = "\n".join(f"• {escape(reason)}" for reason in reasons)
+        return f"⚠️ Review reasons\n{bullets}"
 
+
+def _present_review_reason(reason: str) -> str:
+    if reason == PARKING_UNKNOWN_REASON:
+        return "Parking information unknown"
+    if reason.startswith(OUTSIDE_CITY_REASON_PREFIX):
+        return "Outside Kraków — distance/value verification required"
+    return reason.rstrip(".")
+
+
+def _format_decimal(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def _format_percentage(value: Decimal) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def _clean_text(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _source_name(source: str) -> str:
+    return source.replace("_", " ").title()

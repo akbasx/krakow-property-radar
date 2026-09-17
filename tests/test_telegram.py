@@ -1,7 +1,9 @@
 """Tests for Telegram settings, policy, formatting, delivery, and dry runs."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from html import escape
 from typing import Any
 
 import httpx
@@ -42,8 +44,9 @@ def monitoring_result(
     decision: FilterDecision = FilterDecision.MATCH,
     previous: PropertyListing | None = None,
     without_event: bool = False,
+    reasons: list[str] | None = None,
 ) -> MonitoringResult:
-    filter_result = FilterResult(decision, current, [])
+    filter_result = FilterResult(decision, current, reasons or [])
     event = None if without_event else detect_listing_event(current, previous)
     return MonitoringResult(current, filter_result, event, without_event, None)
 
@@ -89,7 +92,12 @@ def test_client_uses_configured_chat_id() -> None:
         )
         client.send_message("Hello")
 
-    assert captured_payload == {"chat_id": "configured-chat", "text": "Hello"}
+    assert captured_payload == {
+        "chat_id": "configured-chat",
+        "text": "Hello",
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": False},
+    }
 
 
 @pytest.mark.parametrize(
@@ -126,12 +134,17 @@ def test_new_formatter_contains_expected_details(
 
     message = TelegramMessageFormatter().format(monitoring_result(listing))
 
-    assert "🏠 NEW PROPERTY" in message
+    assert "🏠 NEW • MATCH" in message
     assert f"{listing.district}, {listing.city}" in message
+    assert "Modern 3-room apartment" in message
     assert "899,000 PLN" in message
-    assert "13,220.59 PLN/m²" in message
-    assert "Filter: MATCH" in message
-    assert "https://example.invalid/listing/123" in message
+    assert "68 m² • 13,221 PLN/m²" in message
+    assert "3 rooms" in message
+    assert 'href="https://example.invalid/listing/123"' in message
+    visible_text = re.sub(r"<[^>]+>", "", message)
+    assert "https://example.invalid/listing/123" not in visible_text
+    assert "🔎 View listing" in message
+    assert "Source: Fixture Source" in message
 
 
 def test_price_drop_formatter_reuses_event_differences(
@@ -144,10 +157,9 @@ def test_price_drop_formatter_reuses_event_differences(
         monitoring_result(current, previous=previous)
     )
 
-    assert "💰 PRICE DROP" in message
-    assert "Previous: 949,000 PLN" in message
-    assert "Current: 899,000 PLN" in message
-    assert "Drop: 50,000 PLN (-5.27%)" in message
+    assert "📉 PRICE DROP • MATCH" in message
+    assert "📉 949,000 → 899,000 PLN" in message
+    assert "↓ 50,000 PLN (-5.27%)" in message
 
 
 def test_formatter_shows_review_and_handles_missing_optional_values(
@@ -161,14 +173,78 @@ def test_formatter_shows_review_and_handles_missing_optional_values(
     )
 
     message = TelegramMessageFormatter().format(
-        monitoring_result(listing, decision=FilterDecision.REVIEW)
+        monitoring_result(
+            listing,
+            decision=FilterDecision.REVIEW,
+            reasons=["Parking is required but its availability is unknown."],
+        )
     )
 
-    assert f"\n\n{listing.city}\n\n" in message
-    assert "Filter: REVIEW" in message
-    assert "Parking: Unknown" in message
-    assert "Garden: Unknown" in message
+    assert "🏠 NEW • REVIEW" in message
+    assert f"📍 {listing.city}" in message
+    assert "⚠️ Review reasons" in message
+    assert "• Parking information unknown" in message
+    assert "Parking: Unknown" not in message
+    assert "Garden" not in message
+    assert "Balcony" not in message
+    assert "Terrace" not in message
     assert "Built:" not in message
+
+
+def test_formatter_maps_multiple_existing_review_reasons(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        source="otodom",
+        city="Mników",
+        district=None,
+        has_parking=None,
+        has_garden=None,
+    )
+    reasons = [
+        "Listing is outside the preferred city; the 15 km radius is not yet verified.",
+        "Parking is required but its availability is unknown.",
+    ]
+
+    message = TelegramMessageFormatter().format(
+        monitoring_result(
+            listing,
+            decision=FilterDecision.REVIEW,
+            reasons=reasons,
+        )
+    )
+
+    assert "• Outside Kraków — distance/value verification required" in message
+    assert "• Parking information unknown" in message
+    assert "Source: Otodom" in message
+
+
+def test_match_message_has_no_review_section(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(), decision=FilterDecision.MATCH)
+    )
+
+    assert "🏠 NEW • MATCH" in message
+    assert "Review reasons" not in message
+
+
+def test_formatter_escapes_listing_text_and_link_attributes(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    url = "https://example.invalid/listing?id=1&source=alert"
+    listing = listing_factory(
+        title="Modern <home> & garden",
+        district="Dębniki <South>",
+        url=url,
+    )
+
+    message = TelegramMessageFormatter().format(monitoring_result(listing))
+
+    assert "Modern &lt;home&gt; &amp; garden" in message
+    assert "Dębniki &lt;South&gt;" in message
+    assert f'href="{escape(url, quote=True)}"' in message
 
 
 @pytest.mark.parametrize("decision", [FilterDecision.MATCH, FilterDecision.REVIEW])
@@ -283,10 +359,10 @@ def test_preview_needs_no_credentials_or_network(
 
     monkeypatch.setattr(httpx, "Client", fail_on_network)
 
-    preview_main()
+    preview_main([])
     output = capsys.readouterr().out
 
     assert "=== NEW ALERT PREVIEW ===" in output
-    assert "🏠 NEW PROPERTY" in output
+    assert "🏠 NEW • MATCH" in output
     assert "=== PRICE DROP ALERT PREVIEW ===" in output
-    assert "💰 PRICE DROP" in output
+    assert "📉 PRICE DROP • MATCH" in output
