@@ -9,15 +9,37 @@ $logsDirectory = Join-Path $projectRoot "logs"
 $logPath = Join-Path $logsDirectory "daily_top_picks.log"
 $lockPath = Join-Path $logsDirectory "daily_top_picks.lock"
 $pythonPath = Join-Path $projectRoot ".venv\Scripts\python.exe"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# Keep the Python pipe, PowerShell's native-process decoder, and console on UTF-8.
+# This is required for deterministic behavior in Windows PowerShell 5.1 and Task Scheduler.
+$env:PYTHONIOENCODING = "utf-8"
+$env:PYTHONUTF8 = "1"
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 
 New-Item -ItemType Directory -Path $logsDirectory -Force | Out-Null
+
+function Add-Utf8LogLine {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    [System.IO.File]::AppendAllText(
+        $logPath,
+        $Text + [Environment]::NewLine,
+        $utf8NoBom
+    )
+}
 
 function Write-RunLog {
     param([Parameter(Mandatory = $true)][string]$Message)
 
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $line = "[$timestamp] $Message"
-    Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8
+    Add-Utf8LogLine $line
     Write-Output $line
 }
 
@@ -55,13 +77,14 @@ try {
         $runnerArguments += "--send"
         $env:PROPERTY_RADAR_EXTERNAL_DELIVERY_LOCK = "daily_top_picks"
     }
-    Write-RunLog "Command: .venv\Scripts\python.exe $($runnerArguments -join ' ')"
+    $displayArguments = [string]::Join(" ", [string[]]$runnerArguments)
+    Write-RunLog "Command: .venv\Scripts\python.exe $displayArguments"
 
     $processOutput = & $pythonPath @runnerArguments 2>&1
     $processExitCode = $LASTEXITCODE
     foreach ($outputLine in $processOutput) {
         $text = $outputLine.ToString()
-        Add-Content -LiteralPath $logPath -Value $text -Encoding UTF8
+        Add-Utf8LogLine $text
         Write-Output $text
     }
 

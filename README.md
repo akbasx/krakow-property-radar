@@ -413,7 +413,9 @@ Install or update only the daily task for the current logged-on Windows user:
 The installer uses an absolute launcher path, a daily 18:30 trigger,
 `StartWhenAvailable`, no execution-time cutoff, and the `IgnoreNew` multiple-instance
 policy. The launcher appends to `logs\daily_top_picks.log` and holds its own exclusive
-`logs\daily_top_picks.lock`; it does not reuse the live monitoring lock.
+`logs\daily_top_picks.lock`; it does not reuse the live monitoring lock. The launcher
+sets Python and Windows PowerShell 5.1 native-process output to UTF-8 and writes every
+new log line with an explicit UTF-8 encoder, independent of the active console code page.
 
 Inspect the daily task:
 
