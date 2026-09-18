@@ -13,6 +13,7 @@ from app.analytics import (
     BenchmarkSettings,
     EvidenceQuality,
     InventoryObservation,
+    ListingMarketContextService,
     RelativeLabel,
     calculate_statistics,
     classify_relative_difference,
@@ -146,6 +147,59 @@ def test_sufficient_outside_locality_is_used() -> None:
     assert benchmark is not None
     assert benchmark.scope is BenchmarkScope.LOCALITY
     assert benchmark.scope_name == "Wieliczka"
+
+
+def test_listing_context_reuses_scope_label_delta_and_evidence() -> None:
+    observations = [
+        observation(f"id{index}", price_per_m2=value)
+        for index, value in enumerate((10_000, 11_000, 12_000, 13_000, 14_000), 1)
+    ]
+    context = ListingMarketContextService(
+        BenchmarkEngine(observations, now=NOW)
+    ).evaluate(observations[0].listing, listing_id=1)
+
+    assert context is not None
+    assert context.benchmark_scope_type is BenchmarkScope.DISTRICT
+    assert context.benchmark_scope_label == "D\u0119bniki, Krak\u00f3w"
+    assert context.benchmark_median_price_per_m2 == 12_000
+    assert context.delta_pln_per_m2 == -2_000
+    assert context.delta_percent == pytest.approx(-16.6667, abs=0.001)
+    assert context.relative_label is RelativeLabel.LOWER_THAN_KNOWN_MEDIAN
+    assert context.evidence_quality is EvidenceQuality.MEDIUM
+
+
+def test_listing_context_sensitivity_is_secondary_and_material_only() -> None:
+    raw = [observation(f"id{index}", price_per_m2=10_000) for index in range(1, 6)]
+    immaterial = [
+        observation(f"id{index}", price_per_m2=10_100) for index in range(1, 6)
+    ]
+    material = [
+        observation(f"id{index}", price_per_m2=11_000) for index in range(1, 6)
+    ]
+    raw_engine = BenchmarkEngine(raw, now=NOW)
+
+    quiet = ListingMarketContextService(
+        raw_engine, BenchmarkEngine(immaterial, now=NOW)
+    ).evaluate(raw[0].listing)
+    changed = ListingMarketContextService(
+        raw_engine, BenchmarkEngine(material, now=NOW)
+    ).evaluate(raw[0].listing)
+
+    assert quiet is not None and quiet.sensitivity_material is False
+    assert changed is not None and changed.sensitivity_material is True
+    assert changed.benchmark_median_price_per_m2 == 10_000
+    assert changed.duplicate_sensitivity_median == 11_000
+    assert changed.duplicate_sensitivity_delta_percent == pytest.approx(10)
+
+
+def test_listing_context_unavailable_without_valid_inventory() -> None:
+    listing = observation("id1").listing
+
+    context = ListingMarketContextService(
+        BenchmarkEngine([], now=NOW)
+    ).evaluate(listing)
+
+    assert context is None
 
 
 @pytest.mark.parametrize(

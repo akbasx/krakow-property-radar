@@ -9,6 +9,11 @@ from typing import Any
 import httpx
 import pytest
 
+from app.analytics import (
+    BenchmarkEngine,
+    InventoryObservation,
+    ListingMarketContextService,
+)
 from app.events import ListingEventType, detect_listing_event
 from app.filters import FilterDecision, FilterResult
 from app.models.property_listing import PropertyListing
@@ -47,10 +52,40 @@ def monitoring_result(
     without_event: bool = False,
     reasons: list[str] | None = None,
     opportunity: OpportunityScore | None = None,
+    market_context=None,
 ) -> MonitoringResult:
     filter_result = FilterResult(decision, current, reasons or [])
     event = None if without_event else detect_listing_event(current, previous)
-    return MonitoringResult(current, filter_result, event, without_event, None, opportunity)
+    return MonitoringResult(
+        current,
+        filter_result,
+        event,
+        without_event,
+        None,
+        opportunity,
+        market_context=market_context,
+    )
+
+
+def market_context(listing: PropertyListing):
+    now = __import__("datetime").datetime.now(__import__("datetime").UTC)
+    observations = [
+        InventoryObservation(
+            index,
+            listing.model_copy(
+                update={
+                    "source_listing_id": f"benchmark-{index}",
+                    "price_pln": price_per_m2 * 100,
+                    "area_m2": 100.0,
+                }
+            ),
+            now,
+        )
+        for index, price_per_m2 in enumerate(
+            (10_000, 11_000, 12_000, 13_000, 14_000), 1
+        )
+    ]
+    return ListingMarketContextService(BenchmarkEngine(observations)).evaluate(listing)
 
 
 def test_settings_load_valid_environment() -> None:
@@ -187,6 +222,32 @@ def test_new_formatter_contains_expected_details(
     assert "https://example.invalid/listing/123" not in visible_text
     assert "🔎 View listing" in message
     assert "Source: Fixture Source" in message
+
+
+def test_formatter_adds_neutral_market_context_when_available(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(price_pln=900_000, area_m2=100.0)
+
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing, market_context=market_context(listing))
+    )
+
+    assert "📊 Market context" in message
+    assert "Known median: 12,000 PLN/m²" in message
+    assert "Position: Below known-inventory median" in message
+    assert "Evidence: MEDIUM (coverage strength)" in message
+    assert "Known-inventory comparison only; not a valuation." in message
+
+
+def test_formatter_omits_market_context_safely_when_unavailable(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(), market_context=None)
+    )
+
+    assert "Market context" not in message
 
 
 def test_price_drop_formatter_reuses_event_differences(

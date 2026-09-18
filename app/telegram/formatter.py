@@ -3,6 +3,7 @@
 from decimal import Decimal
 from html import escape
 
+from app.analytics import relative_label_text
 from app.events.models import ListingEventType
 from app.filters.hard_filter import FilterDecision
 from app.models.property_listing import PropertyListing
@@ -56,6 +57,9 @@ class TelegramMessageFormatter:
         shortlist_section = self._shortlist_section(result)
         if shortlist_section:
             sections.append(shortlist_section)
+        market_section = self._market_context_section(result)
+        if market_section:
+            sections.append(market_section)
         review_section = self._review_section(result)
         if review_section:
             sections.append(review_section)
@@ -64,6 +68,30 @@ class TelegramMessageFormatter:
             f"Source: {escape(_source_name(listing.source))}"
         )
         return "\n\n".join(sections)
+
+    @staticmethod
+    def _market_context_section(result: MonitoringResult) -> str:
+        context = result.market_context
+        if context is None:
+            return ""
+        lines = [
+            "📊 Market context",
+            f"• Listing: {context.listing_price_per_m2:,.0f} PLN/m²",
+            f"• Known median: {context.benchmark_median_price_per_m2:,.0f} PLN/m² "
+            f"({escape(context.benchmark_scope_label)}, "
+            f"n={context.benchmark_sample_size})",
+            f"• Difference: {context.delta_percent:+.1f}%",
+            f"• Position: {relative_label_text(context.relative_label)}",
+            f"• Evidence: {context.evidence_quality.value} (coverage strength)",
+        ]
+        if context.sensitivity_material:
+            lines.append(
+                "• Sensitivity median: "
+                f"{context.duplicate_sensitivity_median:,.0f} PLN/m² "
+                f"(n={context.duplicate_sensitivity_sample_size})"
+            )
+        lines.append(context.caveat)
+        return "\n".join(lines)
 
     @staticmethod
     def _title_section(result: MonitoringResult) -> str:

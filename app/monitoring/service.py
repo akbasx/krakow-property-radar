@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.analytics import ListingMarketContext
 from app.database.repository import ListingRepository
 from app.deduplication import ClusterService
 from app.events.models import ListingEvent
@@ -24,6 +25,7 @@ class MonitoringResult:
     opportunity_score: OpportunityScore | None = None
     translated_title_tr: str | None = None
     cross_source_duplicate: bool = False
+    market_context: ListingMarketContext | None = None
 
 
 def monitor_provider(
@@ -64,6 +66,11 @@ def monitor_provider(
         assignment = ClusterService(repository.session_factory).assign_listing(
             listing.source, listing.source_listing_id
         )
+        from app.monitoring.market_benchmark import build_market_context_service
+
+        market_context = build_market_context_service(
+            repository, now=observed_at
+        ).evaluate(listing)
         results.append(
             MonitoringResult(
                 listing=listing,
@@ -73,6 +80,7 @@ def monitor_provider(
                 persistence_skip_reason=None,
                 opportunity_score=opportunity,
                 cross_source_duplicate=assignment.cross_source_duplicate,
+                market_context=market_context,
             )
         )
     return results

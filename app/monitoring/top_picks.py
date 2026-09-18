@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import sessionmaker
 
+from app.analytics import relative_label_text
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.models.property_listing import PropertyType
@@ -37,9 +38,32 @@ def format_candidates(candidates) -> str:
         )
         if candidate.translated_title_tr:
             lines.append(f"  🇹🇷 {candidate.translated_title_tr}")
+        lines.extend(_format_market_context(candidate.market_context))
     if not candidates:
         lines.append("No eligible unrecommended Top Picks in recently seen inventory.")
     return "\n".join(lines)
+
+
+def _format_market_context(context) -> list[str]:
+    if context is None:
+        return ["  Market context: unavailable (insufficient known inventory)"]
+    lines = [
+        "  Market context: "
+        f"{context.listing_price_per_m2:,.0f} PLN/m² vs "
+        f"{context.benchmark_median_price_per_m2:,.0f} PLN/m² "
+        f"{context.benchmark_scope_label} median",
+        f"  {context.delta_percent:+.1f}% | "
+        f"{relative_label_text(context.relative_label)} | "
+        f"Evidence: {context.evidence_quality.value} | "
+        f"n={context.benchmark_sample_size}",
+    ]
+    if context.sensitivity_material:
+        lines.append(
+            "  Sensitivity: adjusted median "
+            f"{context.duplicate_sensitivity_median:,.0f} PLN/m² | "
+            f"n={context.duplicate_sensitivity_sample_size}"
+        )
+    return lines
 
 
 def select_daily_balanced(service, *, apartments, houses, min_score=65):

@@ -11,6 +11,7 @@ from enum import StrEnum
 from dotenv import load_dotenv
 from sqlalchemy import inspect, select
 
+from app.analytics import ListingMarketContext
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import (
     ListingRecord,
@@ -83,6 +84,7 @@ class Candidate:
     inventory_rank: int = 0
     inventory_total: int = 0
     database_id: int = 0
+    market_context: ListingMarketContext | None = None
 
 
 def features(listing):
@@ -110,6 +112,11 @@ class RecommendationService:
         now=None,
     ):
         now = now or datetime.now(UTC)
+        from app.monitoring.market_benchmark import build_market_context_service
+
+        market_context_service = build_market_context_service(
+            self.repository, now=now
+        )
         ranked = []
         previous_by_identity = {}
         with self.repository.session_factory() as session:
@@ -142,6 +149,9 @@ class RecommendationService:
                         else None,
                         category or RecommendationCategory.BEST_AVAILABLE,
                         database_id=record.id,
+                        market_context=market_context_service.evaluate(
+                            listing, listing_id=record.id
+                        ),
                     )
                 )
                 previous_by_identity[(listing.source, listing.source_listing_id)] = (

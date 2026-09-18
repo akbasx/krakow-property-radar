@@ -15,6 +15,7 @@ from app.analytics import (
     BenchmarkSettings,
     BenchmarkStats,
     InventoryObservation,
+    ListingMarketContextService,
 )
 from app.database import ListingRepository, create_database_engine
 from app.database.conversion import ensure_utc, record_to_listing
@@ -96,6 +97,26 @@ def possible_duplicate_adjusted_observations(
         for observation in observations
         if observation.database_id in selected_ids
     ]
+
+
+def build_market_context_service(
+    repository: ListingRepository,
+    settings: BenchmarkSettings | None = None,
+    *,
+    now: datetime | None = None,
+) -> ListingMarketContextService:
+    """Build reusable raw and sensitivity engines from one inventory load."""
+
+    reference = now or datetime.now(UTC)
+    raw_observations = load_observations(repository)
+    settings = settings or BenchmarkSettings.from_environment()
+    raw_engine = BenchmarkEngine(raw_observations, settings, now=reference)
+    adjusted_engine = BenchmarkEngine(
+        possible_duplicate_adjusted_observations(raw_engine.observations),
+        settings,
+        now=reference,
+    )
+    return ListingMarketContextService(raw_engine, adjusted_engine)
 
 
 def overview_segments(
