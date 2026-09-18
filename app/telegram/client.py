@@ -42,8 +42,33 @@ class TelegramClient:
             response.raise_for_status()
             body = response.json()
             if not isinstance(body, dict) or body.get("ok") is not True:
-                raise TelegramDeliveryError("Telegram rejected the message.")
+                raise TelegramDeliveryError(self._response_error(response, body))
         except TelegramDeliveryError:
             raise
-        except (httpx.HTTPError, ValueError, TypeError):
-            raise TelegramDeliveryError("Telegram message delivery failed.") from None
+        except httpx.HTTPStatusError as error:
+            raise TelegramDeliveryError(
+                self._response_error(error.response)
+            ) from None
+        except httpx.TimeoutException:
+            raise TelegramDeliveryError("Telegram request timed out.") from None
+        except httpx.HTTPError as error:
+            raise TelegramDeliveryError(
+                f"Telegram transport failed ({type(error).__name__})."
+            ) from None
+        except (ValueError, TypeError):
+            raise TelegramDeliveryError("Telegram returned an invalid response.") from None
+
+    def _response_error(self, response: httpx.Response, body=None) -> str:
+        if body is None:
+            try:
+                body = response.json()
+            except (ValueError, TypeError):
+                body = None
+        description = body.get("description") if isinstance(body, dict) else None
+        snippet = response.text[:300].replace(self._settings.bot_token, "[REDACTED]")
+        details = f"HTTP {response.status_code}"
+        if description:
+            details += f": {description}"
+        if snippet:
+            details += f"; response={snippet!r}"
+        return f"Telegram rejected the message ({details})."

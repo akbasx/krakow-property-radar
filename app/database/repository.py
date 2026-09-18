@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.conversion import (
@@ -13,7 +13,12 @@ from app.database.conversion import (
     record_to_listing,
     update_record_from_listing,
 )
-from app.database.models import ListingIdentityAlias, ListingRecord, PriceHistoryRecord
+from app.database.models import (
+    ListingIdentityAlias,
+    ListingRecord,
+    NotificationOutboxRecord,
+    PriceHistoryRecord,
+)
 from app.events import ListingEvent, detect_listing_event
 from app.models.property_listing import PropertyListing
 from app.scoring import OpportunityScore, OpportunityTier
@@ -49,11 +54,132 @@ class ScoredInventoryListing:
     origin: str
 
 
+@dataclass(frozen=True, slots=True)
+class PendingNotification:
+    """Detached pending Telegram delivery with its persisted listing."""
+
+    id: int
+    event_key: str
+    event_type: str
+    rendered_message: str
+    status: str
+    attempts: int
+    listing: PropertyListing
+
+
 class ListingRepository:
     """Own all SQLAlchemy access for normalized listing persistence."""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory
+
+    def enqueue_notification(
+        self,
+        listing: PropertyListing,
+        *,
+        event_key: str,
+        event_type: str,
+        rendered_message: str,
+        created_at: datetime | None = None,
+    ) -> PendingNotification:
+        """Persist one idempotent notification intent before delivery."""
+
+        timestamp = ensure_utc(created_at or datetime.now(UTC))
+        with self.session_factory.begin() as session:
+            existing = session.scalar(
+                select(NotificationOutboxRecord).where(
+                    NotificationOutboxRecord.event_key == event_key
+                )
+            )
+            if existing is None:
+                listing_record = self._find_record(
+                    session, listing.source, listing.source_listing_id
+                )
+                if listing_record is None:
+                    raise LookupError("Notification requires a persisted listing.")
+                existing = NotificationOutboxRecord(
+                    listing_id=listing_record.id,
+                    event_key=event_key,
+                    event_type=event_type,
+                    rendered_message=rendered_message,
+                    status="PENDING",
+                    attempts=0,
+                    created_at=timestamp,
+                )
+                session.add(existing)
+                session.flush()
+            return self._to_pending_notification(session, existing)
+
+    def list_pending_notifications(self, *, limit: int = 20) -> list[PendingNotification]:
+        """Return oldest pending intents without changing retry state."""
+
+        with self.session_factory() as session:
+            if not inspect(session.get_bind()).has_table("notification_outbox"):
+                return []
+            records = session.scalars(
+                select(NotificationOutboxRecord)
+                .where(NotificationOutboxRecord.status == "PENDING")
+                .order_by(NotificationOutboxRecord.created_at, NotificationOutboxRecord.id)
+                .limit(limit)
+            ).all()
+            return [self._to_pending_notification(session, record) for record in records]
+
+    def has_pending_notification(self, source: str, source_listing_id: str) -> bool:
+        """Check pending state through the same direct-or-alias identity lookup."""
+
+        with self.session_factory() as session:
+            if not inspect(session.get_bind()).has_table("notification_outbox"):
+                return False
+            listing = self._find_record(session, source, source_listing_id)
+            if listing is None:
+                return False
+            return session.scalar(
+                select(NotificationOutboxRecord.id).where(
+                    NotificationOutboxRecord.listing_id == listing.id,
+                    NotificationOutboxRecord.status == "PENDING",
+                )
+            ) is not None
+
+    def record_notification_attempt(
+        self,
+        notification_id: int,
+        *,
+        delivered: bool,
+        error: str | None = None,
+        attempted_at: datetime | None = None,
+    ) -> None:
+        """Record one delivery outcome without exposing transport credentials."""
+
+        timestamp = ensure_utc(attempted_at or datetime.now(UTC))
+        with self.session_factory.begin() as session:
+            record = session.get(NotificationOutboxRecord, notification_id)
+            if record is None:
+                raise LookupError(f"Notification outbox row not found: {notification_id}")
+            if record.status == "DELIVERED":
+                return
+            record.attempts += 1
+            record.last_attempt_at = timestamp
+            record.last_error = None if delivered else (error or "Delivery failed.")[:500]
+            if delivered:
+                record.status = "DELIVERED"
+                record.delivered_at = timestamp
+
+    @staticmethod
+    def _to_pending_notification(
+        session: Session, record: NotificationOutboxRecord
+    ) -> PendingNotification:
+        listing_record = session.get(ListingRecord, record.listing_id)
+        if listing_record is None:
+            raise LookupError("Notification outbox listing no longer exists.")
+        return PendingNotification(
+            id=record.id,
+            event_key=record.event_key,
+            event_type=record.event_type,
+            rendered_message=record.rendered_message,
+            status=record.status,
+            attempts=record.attempts,
+            listing=record_to_listing(listing_record),
+        )
 
     def get_listing(self, source: str, source_listing_id: str) -> PropertyListing | None:
         """Return the latest normalized listing for one source identity."""

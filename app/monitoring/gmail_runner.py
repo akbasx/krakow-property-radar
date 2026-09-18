@@ -1,6 +1,7 @@
 """Manual production runner for the read-only Gmail property-alert pipeline."""
 
 import argparse
+import hashlib
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -117,6 +118,10 @@ def run_gmail_batch(
     summary = GmailRunSummary()
     notification_policy = NotificationPolicy()
     scorer = OpportunityScorer(filter_engine.profile)
+    if not dry_run and repository is not None and notification_service is not None:
+        _retry_pending_notifications(
+            repository, notification_service, filter_engine, summary
+        )
     for email_result in ingestion_provider.fetch_email_results():
         summary.processed_messages += 1
         if email_result.parser_name is not None:
@@ -145,6 +150,11 @@ def run_gmail_batch(
                     policy_result = notification_policy.evaluate(monitoring_result)
                     event = monitoring_result.listing_event
                     action = _telegram_action(monitoring_result, policy_result.should_notify)
+                    if _has_pending_notification(repository, listing):
+                        action = "WOULD_RETRY"
+                        policy_result = type(policy_result)(
+                            False, "A pending Telegram notification would be retried."
+                        )
                     summary.telegram_actions[action] += 1
                     opportunity = monitoring_result.opportunity_score
                     summary.dry_run_results.append(
@@ -180,8 +190,26 @@ def run_gmail_batch(
                     observed_at=email_result.observed_at,
                 )[0]
                 _record_monitoring_result(summary, monitoring_result)
-                notification_result = notification_service.notify(monitoring_result)
-                if notification_result.sent:
+                notification_result = notification_service.prepare(monitoring_result)
+                if notification_result.rendered_message is not None:
+                    pending = repository.enqueue_notification(
+                        monitoring_result.listing,
+                        event_key=_notification_event_key(monitoring_result),
+                        event_type=notification_result.event_type.value,
+                        rendered_message=notification_result.rendered_message,
+                        created_at=email_result.observed_at,
+                    )
+                    if pending.status != "DELIVERED":
+                        try:
+                            notification_service.send_rendered(pending.rendered_message)
+                        except Exception as error:
+                            repository.record_notification_attempt(
+                                pending.id,
+                                delivered=False,
+                                error=_safe_error(error),
+                            )
+                            raise
+                        repository.record_notification_attempt(pending.id, delivered=True)
                     summary.telegram_sent += 1
                     from app.recommendations.service import RecommendationService
 
@@ -192,8 +220,8 @@ def run_gmail_batch(
                     summary.telegram_skipped += 1
             except Exception as error:
                 summary.errors.append(
-                    f"Listing {listing.source_listing_id}: processing failed "
-                    f"({type(error).__name__})."
+                    f"Listing {listing.source}/{listing.source_listing_id}: processing "
+                    f"failed ({type(error).__name__}: {_safe_error(error)})."
                 )
     return summary
 
@@ -295,6 +323,70 @@ def _telegram_action(result: MonitoringResult, should_notify: bool) -> str:
     return "SILENT"
 
 
+def _notification_event_key(result: MonitoringResult) -> str:
+    event = result.listing_event
+    if event is None:
+        raise ValueError("Notification intent requires a listing event.")
+    identity = event.current_listing
+    value = "|".join(
+        (
+            identity.source,
+            identity.source_listing_id,
+            event.event_type.value,
+            str(event.previous_price_pln or ""),
+            str(event.current_price_pln),
+        )
+    )
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _has_pending_notification(
+    repository: ListingRepository | None, listing: PropertyListing
+) -> bool:
+    if repository is None or not hasattr(repository, "has_pending_notification"):
+        return False
+    return repository.has_pending_notification(
+        listing.source, listing.source_listing_id
+    )
+
+
+def _retry_pending_notifications(
+    repository: ListingRepository,
+    notification_service: TelegramNotificationService,
+    filter_engine: HardFilterEngine,
+    summary: GmailRunSummary,
+) -> None:
+    for pending in repository.list_pending_notifications():
+        try:
+            notification_service.send_rendered(pending.rendered_message)
+            repository.record_notification_attempt(pending.id, delivered=True)
+            summary.telegram_sent += 1
+            filter_result = filter_engine.evaluate(pending.listing)
+            if filter_result.decision is not FilterDecision.REJECT:
+                opportunity = OpportunityScorer(filter_engine.profile).score(
+                    pending.listing, filter_result
+                )
+                from app.recommendations.service import RecommendationService
+
+                RecommendationService(repository, filter_engine.profile).record_delivery(
+                    pending.listing, opportunity
+                )
+        except Exception as error:
+            repository.record_notification_attempt(
+                pending.id, delivered=False, error=_safe_error(error)
+            )
+            summary.errors.append(
+                f"Pending notification {pending.id} for "
+                f"{pending.listing.source}/{pending.listing.source_listing_id} failed "
+                f"({type(error).__name__}: {_safe_error(error)})."
+            )
+
+
+def _safe_error(error: Exception) -> str:
+    text = " ".join(str(error).split())
+    return text[:500] or "No error detail."
+
+
 def _predict_monitoring_result(
     listing: PropertyListing,
     filter_engine: HardFilterEngine,
@@ -371,6 +463,7 @@ def format_summary(summary: GmailRunSummary) -> str:
         f"Telegram skipped: {summary.telegram_skipped}",
         f"WOULD_SEND: {summary.telegram_actions['WOULD_SEND']}",
         f"WOULD_SUPPRESS: {summary.telegram_actions['WOULD_SUPPRESS']}",
+        f"WOULD_RETRY: {summary.telegram_actions['WOULD_RETRY']}",
         f"SILENT: {summary.telegram_actions['SILENT']}",
         f"Errors: {len(summary.errors)}",
     ]

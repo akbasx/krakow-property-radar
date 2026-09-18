@@ -60,7 +60,7 @@ class TelegramMessageFormatter:
         if review_section:
             sections.append(review_section)
         sections.append(
-            f'<a href="{escape(listing.url, quote=True)}">🔎 View listing</a>\n'
+            f"{_listing_link(listing.url)}\n"
             f"Source: {escape(_source_name(listing.source))}"
         )
         return "\n\n".join(sections)
@@ -152,3 +152,9 @@ def _clean_text(value: str) -> str:
 
 def _source_name(source: str) -> str:
     return source.replace("_", " ").title()
+
+
+def _listing_link(url: str) -> str:
+    if len(url) > 512:
+        return "Listing link omitted (long tracking URL)"
+    return f'<a href="{escape(url, quote=True)}">🔎 View listing</a>'

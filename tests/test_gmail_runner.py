@@ -13,6 +13,7 @@ from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.database.models import (
     ListingRecord,
+    NotificationOutboxRecord,
     PriceHistoryRecord,
     PropertyCluster,
     PropertyClusterMember,
@@ -288,6 +289,17 @@ class FailingNotificationService:
         raise AssertionError("Dry run attempted Telegram delivery")
 
 
+@dataclass
+class SelectiveFailingSender:
+    fail_titles: set[str]
+    messages: list[str] = field(default_factory=list)
+
+    def send_message(self, text: str) -> None:
+        if any(title in text for title in self.fail_titles):
+            raise RuntimeError("offline Telegram")
+        self.messages.append(text)
+
+
 def test_dry_run_reads_state_without_database_or_telegram_mutation(
     filter_engine: HardFilterEngine,
     listing_factory: Callable[..., PropertyListing],
@@ -464,6 +476,145 @@ def test_default_query_contains_every_supported_sender() -> None:
     assert "support@nieruchomosci-online.pl" in DEFAULT_GMAIL_QUERY
 
 
+def test_failed_new_stays_pending_and_next_run_retries_without_duplicate(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    listing = listing_factory(source_listing_id="retry-new", title="Retry this listing")
+    failing = SelectiveFailingSender({listing.title})
+
+    first = run_gmail_batch(
+        FakeBatchProvider([parsed_result(listing)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(failing),
+        dry_run=False,
+    )
+
+    assert first.errors
+    assert _outbox_rows(engine) == [("PENDING", 1, ListingEventType.NEW.value)]
+
+    successful = FakeTelegramSender()
+    second = run_gmail_batch(
+        FakeBatchProvider([parsed_result(listing)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(successful),
+        dry_run=False,
+    )
+    third = run_gmail_batch(
+        FakeBatchProvider([parsed_result(listing)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(successful),
+        dry_run=False,
+    )
+
+    assert second.event_counts[ListingEventType.UNCHANGED] == 1
+    assert second.telegram_sent == 1
+    assert len(successful.messages) == 1
+    assert _outbox_rows(engine) == [("DELIVERED", 2, ListingEventType.NEW.value)]
+    assert third.telegram_sent == 0
+    assert len(successful.messages) == 1
+
+
+def test_price_drop_failure_is_retried_and_unchanged_creates_no_new_intent(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    original = listing_factory(source_listing_id="retry-drop", price_pln=850_000)
+    sender = FakeTelegramSender()
+    service = TelegramNotificationService(sender)
+    run_gmail_batch(
+        FakeBatchProvider([parsed_result(original)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        service,
+        dry_run=False,
+    )
+    dropped = listing_factory(source_listing_id="retry-drop", price_pln=800_000)
+    failure = SelectiveFailingSender({dropped.title})
+    run_gmail_batch(
+        FakeBatchProvider([parsed_result(dropped)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(failure),
+        dry_run=False,
+    )
+
+    assert _outbox_rows(engine)[-1] == (
+        "PENDING",
+        1,
+        ListingEventType.PRICE_DROP.value,
+    )
+    run_gmail_batch(
+        FakeBatchProvider([parsed_result(dropped)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        service,
+        dry_run=False,
+    )
+
+    rows = _outbox_rows(engine)
+    assert len(rows) == 2
+    assert rows[-1] == ("DELIVERED", 2, ListingEventType.PRICE_DROP.value)
+
+
+def test_one_delivery_failure_does_not_stop_later_listing(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    _, listing_repository = repository
+    failed = listing_factory(source_listing_id="failed", title="Fail first")
+    successful = listing_factory(source_listing_id="successful", title="Continue second")
+    sender = SelectiveFailingSender({failed.title})
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(failed, successful)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(sender),
+        dry_run=False,
+    )
+
+    assert len(summary.errors) == 1
+    assert summary.telegram_sent == 1
+    assert any(successful.title in message for message in sender.messages)
+
+
+def test_dry_run_reports_retry_without_changing_attempt_count(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    listing = listing_factory(source_listing_id="dry-pending")
+    listing_repository.upsert_observation(listing)
+    listing_repository.enqueue_notification(
+        listing,
+        event_key="dry-pending-key",
+        event_type=ListingEventType.NEW.value,
+        rendered_message="safe payload",
+    )
+    before = _outbox_rows(engine)
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(listing)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    assert summary.dry_run_results[0].telegram_action == "WOULD_RETRY"
+    assert _outbox_rows(engine) == before
+
+
 class FakeGmailReader:
     def __init__(self, good_message: dict[str, Any]) -> None:
         self.good_message = good_message
@@ -568,3 +719,12 @@ def _database_state(
             session.scalar(select(func.count()).select_from(PropertyClusterMember)) or 0,
             tuple(tuple(row) for row in rows),
         )
+
+
+def _outbox_rows(engine: Engine) -> list[tuple[str, int, str]]:
+    with sessionmaker(engine)() as session:
+        return list(session.execute(select(
+            NotificationOutboxRecord.status,
+            NotificationOutboxRecord.attempts,
+            NotificationOutboxRecord.event_type,
+        ).order_by(NotificationOutboxRecord.id)).all())

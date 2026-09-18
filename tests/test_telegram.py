@@ -123,6 +123,46 @@ def test_client_failure_is_sanitized(
     assert token not in str(captured.value)
 
 
+def test_client_http_400_keeps_safe_telegram_diagnostics() -> None:
+    token = "never-show-this-token"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"ok": False, "description": "Bad Request: can't parse entities"},
+            request=request,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = TelegramClient(
+            TelegramSettings(token, "configured-chat"), http_client=http_client
+        )
+        with pytest.raises(TelegramDeliveryError) as captured:
+            client.send_message("broken")
+
+    message = str(captured.value)
+    assert "HTTP 400" in message
+    assert "can't parse entities" in message
+    assert token not in message
+
+
+def test_client_timeout_is_sanitized() -> None:
+    token = "never-show-this-token"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("request included secret", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = TelegramClient(
+            TelegramSettings(token, "configured-chat"), http_client=http_client
+        )
+        with pytest.raises(TelegramDeliveryError) as captured:
+            client.send_message("payload")
+
+    assert str(captured.value) == "Telegram request timed out."
+    assert token not in str(captured.value)
+
+
 def test_new_formatter_contains_expected_details(
     listing_factory: Callable[..., PropertyListing],
 ) -> None:
@@ -280,6 +320,20 @@ def test_formatter_escapes_listing_text_and_link_attributes(
     assert "Modern &lt;home&gt; &amp; garden" in message
     assert "Dębniki &lt;South&gt;" in message
     assert f'href="{escape(url, quote=True)}"' in message
+
+
+def test_formatter_omits_very_long_tracking_url_safely(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    url = "https://clicks.alerts.otodom.pl/f/a/" + "x" * 900
+
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(url=url))
+    )
+
+    assert url not in message
+    assert "Listing link omitted (long tracking URL)" in message
+    assert len(message) < 4096
 
 
 @pytest.mark.parametrize("decision", [FilterDecision.MATCH, FilterDecision.REVIEW])

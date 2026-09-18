@@ -11,7 +11,12 @@ from enum import StrEnum
 from sqlalchemy import delete, select
 
 from app.database.conversion import ensure_utc, record_to_listing
-from app.database.models import ListingRecord, PropertyCluster, PropertyClusterMember
+from app.database.models import (
+    ListingIdentityAlias,
+    ListingRecord,
+    PropertyCluster,
+    PropertyClusterMember,
+)
 from app.models.property_listing import PropertyListing
 
 AUTO_CLUSTER_MIN_SCORE = 70
@@ -426,6 +431,18 @@ class ClusterService:
                 ListingRecord.source == source,
                 ListingRecord.source_listing_id == source_listing_id,
             ))
+            if record is None:
+                record = session.scalar(
+                    select(ListingRecord)
+                    .join(
+                        ListingIdentityAlias,
+                        ListingIdentityAlias.listing_id == ListingRecord.id,
+                    )
+                    .where(
+                        ListingIdentityAlias.source == source,
+                        ListingIdentityAlias.alias_listing_id == source_listing_id,
+                    )
+                )
             if record is None:
                 raise LookupError("Listing must be persisted before cluster assignment.")
             existing = session.scalar(select(PropertyClusterMember).where(

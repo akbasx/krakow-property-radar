@@ -49,6 +49,27 @@ class TelegramNotificationService:
     def notify(self, monitoring_result: MonitoringResult) -> NotificationResult:
         """Notify for an eligible result or return a structured skip."""
 
+        prepared = self.prepare(monitoring_result)
+        if prepared.rendered_message is None:
+            return prepared
+        if self._dry_run:
+            return NotificationResult(
+                sent=False,
+                skipped_reason="Dry run: message was not sent.",
+                rendered_message=prepared.rendered_message,
+                event_type=prepared.event_type,
+            )
+        self.send_rendered(prepared.rendered_message)
+        return NotificationResult(
+            sent=True,
+            skipped_reason=None,
+            rendered_message=prepared.rendered_message,
+            event_type=prepared.event_type,
+        )
+
+    def prepare(self, monitoring_result: MonitoringResult) -> NotificationResult:
+        """Apply policy and render without delivering to Telegram."""
+
         event = monitoring_result.listing_event
         event_type = event.event_type if event is not None else None
         policy_result = self._policy.evaluate(monitoring_result)
@@ -68,19 +89,13 @@ class TelegramNotificationService:
                 monitoring_result, translated_title_tr=translated_title
             )
         message = self._formatter.format(monitoring_result)
+        return NotificationResult(False, None, message, event_type)
+
+    def send_rendered(self, message: str) -> None:
+        """Deliver one already-rendered durable outbox payload."""
+
         if self._dry_run:
-            return NotificationResult(
-                sent=False,
-                skipped_reason="Dry run: message was not sent.",
-                rendered_message=message,
-                event_type=event_type,
-            )
+            return
         if self._client is None:
             raise RuntimeError("Telegram client is required when dry_run is false.")
         self._client.send_message(message)
-        return NotificationResult(
-            sent=True,
-            skipped_reason=None,
-            rendered_message=message,
-            event_type=event_type,
-        )

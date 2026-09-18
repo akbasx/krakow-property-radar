@@ -101,3 +101,37 @@ def test_repeated_monitoring_detects_unchanged_then_price_drop(
     assert dropped.listing_event.event_type is ListingEventType.PRICE_DROP
     assert len(repository.get_price_history(listing.source, listing.source_listing_id)) == 1
     engine.dispose()
+
+
+def test_alias_observation_assigns_canonical_cluster_without_lookup_error(
+    monitoring_components: tuple[Engine, HardFilterEngine, ListingRepository],
+) -> None:
+    engine, filter_engine, repository = monitoring_components
+    canonical = changed_listing(
+        MockSourceAdapter().fetch_listings()[0],
+        source="otodom",
+        source_listing_id="ID4D3Qd",
+        title="Nowoczesny dom energooszczÄ™dny | Gotowy do odbioru",
+        city="Jawornik",
+        district=None,
+        property_type="house",
+        price_pln=875_000,
+        area_m2=130.5,
+        rooms=5,
+        has_parking=None,
+    )
+    repository.upsert_seeded_inventory(
+        canonical,
+        first_seen_at=datetime(2026, 9, 1, tzinfo=UTC),
+        last_seen_at=datetime(2026, 9, 18, tzinfo=UTC),
+        alternate_source_listing_ids=("fallback-eedeacf1b081007580d035a5",),
+    )
+    alias = changed_listing(
+        canonical, source_listing_id="fallback-eedeacf1b081007580d035a5"
+    )
+
+    result = monitor_provider(StubProvider([alias]), filter_engine, repository)[0]
+
+    assert result.listing_event is not None
+    assert result.listing_event.event_type is ListingEventType.UNCHANGED
+    engine.dispose()

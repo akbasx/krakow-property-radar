@@ -534,6 +534,18 @@ An explicit production run is:
 
 Production mode may write accepted observations to SQLite and send Telegram messages according to the existing notification policy. Gmail remains read-only in both modes. Repeated messages are made safe by stable listing identity plus persisted event detection, not by modifying Gmail.
 
+Notifiable `NEW` and `PRICE_DROP` messages use a durable SQLite outbox. The rendered
+notification is stored before the delivery attempt; successful delivery marks it
+`DELIVERED`, while a transport or Telegram API failure leaves it `PENDING` with attempt
+metadata for the next scheduled run. An `UNCHANGED` observation never creates a new
+intent, but does not prevent an earlier pending notification from being retried. Delivered
+event keys are idempotent and are not sent again. Dry-run reads pending state only and
+reports `WOULD_RETRY` without changing attempt counters.
+
+Very long opaque Otodom tracking URLs are retained in inventory but omitted from Telegram
+HTML to keep payloads compact. The system does not follow the tracking redirect or invent
+a canonical target.
+
 Before enabling a real send, run the dry-run twice and confirm that its counts, simulated
 events, and notification actions are identical. The scheduled launcher supports the same
 safe check:

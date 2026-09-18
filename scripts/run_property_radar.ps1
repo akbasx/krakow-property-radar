@@ -70,10 +70,31 @@ try {
         Write-RunLog "Dry-run mode enabled; SQLite writes and Telegram delivery are disabled."
     }
 
-    $processOutput = & $pythonPath @runnerArguments 2>&1
-    $processExitCode = $LASTEXITCODE
+    # Bypass PowerShell 5.1's native-stderr-to-ErrorRecord conversion. Read both
+    # streams asynchronously to avoid pipe deadlocks; only ExitCode controls failure.
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $pythonPath
+    $startInfo.Arguments = $runnerArguments -join " "
+    $startInfo.WorkingDirectory = $projectRoot
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $utf8NoBom
+    $startInfo.StandardErrorEncoding = $utf8NoBom
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $processExitCode = $process.ExitCode
+    $processOutput = @($stdoutTask.Result, $stderrTask.Result) -split "`r?`n"
     foreach ($outputLine in $processOutput) {
         $text = $outputLine.ToString()
+        if ($text.Length -eq 0) {
+            continue
+        }
         Add-Utf8LogLine $text
         Write-Output $text
     }

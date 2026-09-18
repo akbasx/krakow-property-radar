@@ -7,6 +7,7 @@ from app.database.config import (
 )
 from app.database.repository import (
     ListingRepository,
+    PendingNotification,
     ScoredInventoryListing,
     ShortlistedListing,
 )
@@ -14,6 +15,7 @@ from app.database.repository import (
 __all__ = [
     "DEFAULT_DATABASE_URL",
     "ListingRepository",
+    "PendingNotification",
     "ScoredInventoryListing",
     "ShortlistedListing",
     "create_database_engine",
