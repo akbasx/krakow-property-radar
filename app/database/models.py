@@ -165,6 +165,46 @@ class PropertyClusterMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class BuyerPropertyFollowup(Base):
+    """Buyer-owned progress for one listing or confirmed physical-property cluster."""
+
+    __tablename__ = "buyer_property_followups"
+    __table_args__ = (
+        UniqueConstraint("listing_id", name="uq_buyer_followup_listing"),
+        UniqueConstraint("cluster_id", name="uq_buyer_followup_cluster"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # This is the representative when a confirmed cluster is present.
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Cluster membership is derived and can be rebuilt; retain this context without
+    # cascading away buyer history when a derived cluster is replaced.
+    cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="NEW")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    viewing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    favorite_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BuyerPropertyNote(Base):
+    """Append-only buyer-authored note; never translated or machine-processed."""
+
+    __tablename__ = "buyer_property_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    followup_id: Mapped[int] = mapped_column(
+        ForeignKey("buyer_property_followups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class NotificationOutboxRecord(Base):
     """Durable Telegram intent retained until confirmed delivery."""
 

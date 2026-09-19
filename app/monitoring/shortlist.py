@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
 from app.recommendations.buyer_comparison import format_buyer_shortlist, select_buyer_shortlist
+from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.recommendations.service import RecommendationService, RecommendationSettings
 
 
@@ -52,6 +53,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Show read-only buyer shortlist.")
     parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--include-rejected", action="store_true")
+    parser.add_argument(
+        "--status", action="append", choices=[item.value for item in FollowupStatus]
+    )
     arguments = parser.parse_args(argv)
     if arguments.limit < 1:
         parser.error("--limit must be at least 1")
@@ -70,7 +75,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             RecommendationSettings.from_environment(),
         )
         candidates = service.buyer_ranking_candidates(limit=10_000)
-        print(format_buyer_shortlist(select_buyer_shortlist(candidates, limit=arguments.limit)))
+        followups = BuyerFollowupService(repository.session_factory).get_many(
+            [candidate.database_id for candidate in candidates]
+        )
+        print(
+            format_buyer_shortlist(
+                select_buyer_shortlist(
+                    candidates,
+                    limit=arguments.limit,
+                    followups_by_listing_id=followups,
+                    include_rejected=arguments.include_rejected,
+                    statuses=arguments.status,
+                )
+            )
+        )
     finally:
         engine.dispose()
     return 0

@@ -15,29 +15,47 @@ class BuyerShortlistEntry:
     candidate: object
     readiness: str
     questions: tuple[str, ...]
+    followup: object | None = None
 
 
-def select_buyer_shortlist(candidates, *, limit: int) -> list[BuyerShortlistEntry]:
+def select_buyer_shortlist(
+    candidates,
+    *,
+    limit: int,
+    followups_by_listing_id=None,
+    include_rejected: bool = False,
+    statuses=None,
+) -> list[BuyerShortlistEntry]:
     """Keep existing ranking order, excluding low-priority candidates by default."""
 
+    followups_by_listing_id = followups_by_listing_id or {}
+    requested_statuses = set(statuses or ())
     selected = []
     for candidate in candidates:
         assessment = candidate.buyer_assessment
+        followup = followups_by_listing_id.get(candidate.database_id)
+        status = getattr(followup, "status", "NEW")
+        status_value = getattr(status, "value", status)
+        if status_value == "REJECTED" and not include_rejected:
+            continue
+        if requested_statuses and status_value not in requested_statuses:
+            continue
+        manual_priority = status_value in {"FAVORITE", "VIEWING_BOOKED"}
         if (
             assessment is None
             or assessment.recommendation_class is RecommendationClass.LOW_PRIORITY
-        ):
+        ) and not manual_priority:
             continue
         selected.append(
             BuyerShortlistEntry(
                 candidate=candidate,
                 readiness=follow_up_readiness(candidate),
                 questions=follow_up_questions(candidate),
+                followup=followup,
             )
         )
-        if len(selected) >= limit:
-            break
-    return selected
+    selected.sort(key=lambda entry: _followup_priority(entry.followup))
+    return selected[:limit]
 
 
 def follow_up_readiness(candidate) -> str:
@@ -154,6 +172,7 @@ def _shortlist_lines(entry: BuyerShortlistEntry, rank: int) -> list[str]:
         f"   Parking: {_fact(listing.has_parking)} | Confidence: {assessment.confidence.value} | "
         f"Ranked score: {assessment.ranking_score}",
         f"   Readiness: {entry.readiness}",
+        f"   Follow-up: {_followup_status(entry.followup)}",
         f"   Practical facts: {details}",
         f"   {_cluster_context(candidate)}",
         f"   Market context: {_market_context(candidate.market_context)}",
@@ -161,6 +180,11 @@ def _shortlist_lines(entry: BuyerShortlistEntry, rank: int) -> list[str]:
         f"   Tradeoffs: {'; '.join(assessment.cautions[:4]) or 'No tradeoffs recorded'}",
         "   Next questions: "
         + ("; ".join(entry.questions) if entry.questions else "None from available facts"),
+        *(
+            [f"   Latest note: {entry.followup.latest_note}"]
+            if getattr(entry.followup, "latest_note", None)
+            else []
+        ),
     ]
 
 
@@ -325,3 +349,12 @@ def _market_context(context) -> str:
         f"difference {context.delta_percent:+.1f}%; {context.evidence_quality.value} evidence; "
         f"{relative_label_text(context.relative_label)}"
     )
+
+
+def _followup_status(followup) -> str:
+    status = getattr(followup, "status", "NEW")
+    return getattr(status, "value", status)
+
+
+def _followup_priority(followup) -> int:
+    return {"FAVORITE": 0, "VIEWING_BOOKED": 1}.get(_followup_status(followup), 2)

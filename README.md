@@ -92,6 +92,39 @@ Safely score or refresh all existing persisted listings without Gmail access, li
 
 ## Local persistence
 
+### Buyer follow-up
+
+Buyer recommendation class and manual follow-up are deliberately separate. The
+shortlist remains profile-ranked, while buyer-owned state records what happened after
+discovery: `NEW`, `NEEDS_INFO`, `CONTACTED`, `VIEWING_BOOKED`, `VIEWED`, `FAVORITE`,
+or `REJECTED`. Default `NEW` is presentation-only and does not create a database row.
+
+Read-only commands use the existing local inventory and never send Telegram messages:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.followup list
+.\.venv\Scripts\python.exe -m app.monitoring.followup show 65
+.\.venv\Scripts\python.exe -m app.monitoring.shortlist --status FAVORITE
+.\.venv\Scripts\python.exe -m app.monitoring.shortlist --include-rejected
+```
+
+The following commands intentionally mutate only local buyer follow-up data:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.followup set-status 65 CONTACTED
+.\.venv\Scripts\python.exe -m app.monitoring.followup note 65 "Asked whether parking is included in price."
+.\.venv\Scripts\python.exe -m app.monitoring.followup book-viewing 65 "2026-09-21 18:30"
+.\.venv\Scripts\python.exe -m app.monitoring.followup reject 65 "Too far from preferred area"
+```
+
+`REJECTED` candidates are hidden from the normal shortlist but remain in local history;
+use `--include-rejected` to show them. `FAVORITE` and `VIEWING_BOOKED` stay prominent
+in shortlist presentation without changing their opportunity or buyer-ranking scores.
+Confirmed duplicate clusters share one follow-up record through their deterministic
+representative; `POSSIBLE` duplicates remain independent. Notes are append-only,
+preserved exactly as entered, and are never translated, scored, or sent to external
+services. Reopening a rejected candidate requires the explicit `--force` flag.
+
 ### Historical inventory and Top Picks
 
 Pre-existing inventory can be loaded from an authorized JSON or CSV export without
