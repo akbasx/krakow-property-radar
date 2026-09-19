@@ -1,5 +1,6 @@
 """Tests for Telegram settings, policy, formatting, delivery, and dry runs."""
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -176,6 +177,27 @@ def test_client_failure_is_sanitized(
     assert token not in str(captured.value)
 
 
+def test_client_suppresses_http_request_logs_that_include_bot_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = "secret-token-that-must-not-be-logged"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        logging.getLogger("app.test").info("operation=sendMessage status=200")
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    caplog.set_level(logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.INFO)
+    logging.getLogger("httpcore").setLevel(logging.INFO)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = TelegramClient(TelegramSettings(token, "123"), http_client=http_client)
+        client.send_message("Hello")
+
+    assert "operation=sendMessage status=200" in caplog.text
+    assert token not in caplog.text
+    assert "api.telegram.org/bot" not in caplog.text
+
+
 def test_client_http_400_keeps_safe_telegram_diagnostics() -> None:
     token = "never-show-this-token"
 
@@ -197,6 +219,28 @@ def test_client_http_400_keeps_safe_telegram_diagnostics() -> None:
     assert "HTTP 400" in message
     assert "can't parse entities" in message
     assert token not in message
+
+
+def test_client_sanitizes_token_from_telegram_error_description() -> None:
+    token = "secret-token-that-must-not-be-in-errors"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"ok": False, "description": f"Bad URL contained {token}"},
+            request=request,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = TelegramClient(
+            TelegramSettings(token, "configured-chat"), http_client=http_client
+        )
+        with pytest.raises(TelegramDeliveryError) as captured:
+            client.send_message("broken")
+
+    message = str(captured.value)
+    assert token not in message
+    assert "[REDACTED]" in message
 
 
 def test_client_timeout_is_sanitized() -> None:

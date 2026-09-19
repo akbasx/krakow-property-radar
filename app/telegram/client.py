@@ -1,5 +1,6 @@
 """Focused outbound Telegram Bot API client."""
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +13,13 @@ class TelegramDeliveryError(RuntimeError):
     """Sanitized failure raised when Telegram delivery does not succeed."""
 
 
+def suppress_telegram_http_request_logging() -> None:
+    """Prevent third-party HTTP loggers from exposing Bot API URLs with tokens."""
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
 class TelegramClient:
     """Send HTML-formatted messages through the Telegram Bot API."""
 
@@ -22,6 +30,7 @@ class TelegramClient:
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 10.0,
     ) -> None:
+        suppress_telegram_http_request_logging()
         self._settings = settings
         self._http_client = http_client
         self._timeout = timeout_seconds
