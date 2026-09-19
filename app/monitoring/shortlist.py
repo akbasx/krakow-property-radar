@@ -1,12 +1,16 @@
-"""Read-only display of persisted shortlisted listings."""
+"""Read-only buyer shortlist using the existing buyer-ranking assessment."""
 
 import argparse
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from sqlalchemy.orm import sessionmaker
 
-from app.database import DEFAULT_DATABASE_URL, ListingRepository, create_database_engine
-from app.scoring import DEFAULT_SHORTLIST_THRESHOLD
+from app.config_loader import load_search_profile
+from app.database import ListingRepository, create_database_engine
+from app.recommendations.buyer_comparison import format_buyer_shortlist, select_buyer_shortlist
+from app.recommendations.service import RecommendationService, RecommendationSettings
 
 
 def format_shortlist(repository: ListingRepository, *, min_score: int, limit: int) -> str:
@@ -46,19 +50,27 @@ def _display_title(original: str, translated: str | None) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     """Print shortlist state without network access or database writes."""
 
-    parser = argparse.ArgumentParser(description="Show persisted shortlisted listings.")
-    parser.add_argument("--limit", type=int, default=20)
-    parser.add_argument("--min-score", type=int, default=DEFAULT_SHORTLIST_THRESHOLD)
+    parser = argparse.ArgumentParser(description="Show read-only buyer shortlist.")
+    parser.add_argument("--limit", type=int, default=10)
     arguments = parser.parse_args(argv)
     if arguments.limit < 1:
         parser.error("--limit must be at least 1")
-    if not 0 <= arguments.min_score <= 100:
-        parser.error("--min-score must be between 0 and 100")
-
-    engine = create_database_engine(DEFAULT_DATABASE_URL)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    path = Path("data/property_radar.db").resolve()
+    if not path.is_file():
+        print("No known inventory. Run an authorized import or monitoring first.")
+        return 0
+    engine = create_database_engine(f"sqlite:///file:{path.as_posix()}?mode=ro&uri=true")
     try:
         repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
-        print(format_shortlist(repository, min_score=arguments.min_score, limit=arguments.limit))
+        service = RecommendationService(
+            repository,
+            load_search_profile("config/search_profile.yaml"),
+            RecommendationSettings.from_environment(),
+        )
+        candidates = service.buyer_ranking_candidates(limit=10_000)
+        print(format_buyer_shortlist(select_buyer_shortlist(candidates, limit=arguments.limit)))
     finally:
         engine.dispose()
     return 0
