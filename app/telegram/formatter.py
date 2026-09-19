@@ -8,6 +8,7 @@ from app.events.models import ListingEventType
 from app.filters.hard_filter import FilterDecision
 from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
+from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
@@ -54,6 +55,11 @@ class TelegramMessageFormatter:
         optional_features = self._optional_features(listing)
         if optional_features:
             sections.append(optional_features)
+        details = useful_layout_details(listing.description)
+        if details:
+            sections.append(
+                "Useful details\n" + "\n".join(f"• {detail}" for detail in details[:4])
+            )
         buyer_section = self._buyer_fit_section(result)
         if buyer_section:
             sections.append(buyer_section)

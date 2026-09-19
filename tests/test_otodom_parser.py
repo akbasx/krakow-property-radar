@@ -96,7 +96,7 @@ def test_extracts_normalized_listing_fields() -> None:
     listing = OtodomEmailParser().parse(alert_email(listing_card()))[0]
 
     assert listing.title == "Z okazji dnia otwartego ostatni segment w promocyjnej cenie!"
-    assert listing.description == "Skawina, Skawina, krakowski, małopolskie"
+    assert listing.description.startswith("Skawina, Skawina, krakowski, małopolskie")
     assert listing.city == "Skawina"
     assert listing.price_pln == 799_000
     assert listing.area_m2 == 83.95
@@ -209,7 +209,9 @@ def test_explicit_krakow_component_is_used_instead_of_district() -> None:
     listing = OtodomEmailParser().parse(alert_email(html))[0]
 
     assert listing.city == "Kraków"
-    assert listing.description == "Prądnik Biały Zachód, Prądnik Biały, Kraków, małopolskie"
+    assert listing.description.startswith(
+        "Prądnik Biały Zachód, Prądnik Biały, Kraków, małopolskie"
+    )
 
 
 def test_default_registry_contains_otodom_parser() -> None:

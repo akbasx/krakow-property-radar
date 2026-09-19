@@ -11,15 +11,19 @@ _NEEDS_RENOVATION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bstan\s+surowy(?:\s+otwarty|\s+zamkni[eę]ty)?\b", re.IGNORECASE),
 )
 _FULLY_RENOVATED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bpo\s+generalnym\s+remoncie\b", re.IGNORECASE),
     re.compile(r"\bpo\s+remoncie\b", re.IGNORECASE),
     re.compile(r"\bwyremontowan\w*\b", re.IGNORECASE),
     re.compile(r"\bgotow\w*\s+do\s+zamieszkania\b", re.IGNORECASE),
+    re.compile(r"\bgotow\w*\s+do\s+wejścia\b", re.IGNORECASE),
+    re.compile(r"\bbardzo\s+dobry\s+stan\b", re.IGNORECASE),
 )
 _MODERN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bwysoki\s+standard\b", re.IGNORECASE),
 )
 _NEW_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bstan\s+deweloperski\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+wykończenia\b", re.IGNORECASE),
     re.compile(r"\bnowe\b", re.IGNORECASE),
 )
 

@@ -173,6 +173,29 @@ def test_garden_stays_unknown_without_positive_title_evidence() -> None:
     assert listing.has_garden is None
 
 
+def test_shared_alert_parser_enriches_only_explicit_card_facts() -> None:
+    url = "https://krakow.nieruchomosci-online.pl/mieszkanie,na-sprzedaz/26976639.html"
+    listing = NieruchomosciOnlineEmailParser().parse(
+        email(
+            sender="support@nieruchomosci-online.pl",
+            subject=f"1 nowe ogłoszenie [{KRAKOW}]",
+            html=portal_card(
+                url,
+                title="Po generalnym remoncie, ul. Testowa",
+                location=f"{KRAKOW}, {MALOPOLSKIE}",
+                price=f"700 000 {ZL}",
+                details=f"60 {M2} | 3 pokoje | miejsce postojowe | balkon | taras | Rok budowy: 2021 | osobna kuchnia | winda",
+            ),
+        )
+    )[0]
+    assert listing.has_parking is True
+    assert listing.parking_description == "miejsce postojowe"
+    assert (listing.has_balcony, listing.has_terrace) == (True, True)
+    assert listing.construction_year == 2021
+    assert listing.condition is PropertyCondition.FULLY_RENOVATED
+    assert listing.street == "ul. Testowa"
+
+
 def test_registry_and_same_source_event_identity() -> None:
     parser_types = {type(parser) for parser in default_email_parsers()}
     assert {GratkaEmailParser, MorizonEmailParser, NieruchomosciOnlineEmailParser} <= parser_types

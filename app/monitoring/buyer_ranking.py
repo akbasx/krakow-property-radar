@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
+from app.normalize import useful_layout_details
 from app.recommendations.service import RecommendationService, RecommendationSettings
 from app.scoring import RecommendationClass
 
@@ -48,6 +49,8 @@ def _candidate_lines(candidate, rank: int) -> list[str]:
     assessment = candidate.buyer_assessment
     assert assessment is not None
     location = ", ".join(part for part in (listing.district, listing.city) if part)
+    parking_evidence = getattr(listing, "parking_description", None)
+    details = "; ".join(useful_layout_details(getattr(listing, "description", None)))
     return [
         "",
         f"#{rank} | {assessment.recommendation_class.value} | "
@@ -59,11 +62,13 @@ def _candidate_lines(candidate, rank: int) -> list[str]:
         listing.title,
         f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
         f"{listing.price_per_m2_pln:,.0f} PLN/m² | {listing.rooms} rooms",
-        f"Parking: {_optional_bool(listing.has_parking)} | "
+        f"Parking: {_optional_bool(listing.has_parking)}"
+        f"{f' ({parking_evidence})' if parking_evidence else ''} | "
         f"Year: {listing.construction_year or 'unknown'} | "
         f"Detected condition: {assessment.detected_condition.value}",
         f"Personal fit: {assessment.personal_score}/100 | "
         f"ranking score: {assessment.ranking_score}/100",
+        f"Useful details: {details or 'none explicitly stated'}",
         _market_summary(candidate.market_context),
         f"Why: {'; '.join(assessment.positives[:5]) or 'No positive evidence recorded'}",
         f"Tradeoffs: {'; '.join(assessment.cautions[:5]) or 'None recorded'}",

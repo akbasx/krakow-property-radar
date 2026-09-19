@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
-from app.normalize import classify_property_condition
+from app.normalize import classify_property_condition, extract_alert_facts
 
 SPACE_PATTERN = re.compile(r"[\s\u00a0\u202f]+")
 PRICE_PATTERN = re.compile(
@@ -26,6 +26,7 @@ FLOOR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 YEAR_PATTERN = re.compile(r"rok\s+budowy\s*:\s*(\d{4})", re.IGNORECASE)
+STREET_PATTERN = re.compile(r"\b(?:ul\.|ulica)\s+[^|,\d]+", re.IGNORECASE)
 
 
 def sender_is(email: NormalizedEmail, address: str) -> bool:
@@ -158,6 +159,8 @@ def listing_from_card(
         district = candidates[-1] if candidates else None
     floor, total_floors = parse_floor(card_text)
     condition = classify_property_condition(f"{title} {card_text}")
+    facts = extract_alert_facts(f"{title} {card_text}")
+    street_match = STREET_PATTERN.search(f"{title} {card_text}")
     listing_data = {
         "source": source,
         "source_listing_id": source_listing_id,
@@ -171,14 +174,22 @@ def listing_from_card(
         "rooms": rooms,
         "city": city,
         "district": district,
-        "description": location,
+        "description": f"{location}\n{card_text}",
+        "street": _clean_street(street_match.group(0)) if street_match else None,
         "floor": floor,
         "total_floors": total_floors,
         "construction_year": parse_year(card_text),
         "condition": None if condition.value == "unknown" else condition,
-        "has_parking": True if re.search(r"\b(?:gara\u017c\w*|miejscem parkingowym)\b", f"{title} {card_text}", re.IGNORECASE) else None,
-        "has_garden": True if re.search(r"\b(?:z\s+ogrodem|z\s+ogr\u00f3dkiem|ogro(?:d|dek|dem))\b", f"{title} {card_text}", re.IGNORECASE) else None,
+        "has_parking": facts.parking,
+        "parking_description": facts.parking_evidence,
+        "has_garden": facts.garden,
+        "has_balcony": facts.balcony,
+        "has_terrace": facts.terrace,
     }
     if email.sent_at is not None:
         listing_data["fetched_at"] = email.sent_at
     return PropertyListing.model_validate(listing_data)
+
+
+def _clean_street(value: str) -> str:
+    return value.strip()

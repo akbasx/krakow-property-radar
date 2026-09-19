@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
+from app.normalize import classify_property_condition, extract_alert_facts
 from app.sources.otodom import SPACE_PATTERN
 from app.sources.otodom import build_otodom_fallback_identity as _fallback_identity
 from app.sources.otodom import normalize_text as _normalized_text
@@ -106,6 +107,9 @@ def _parse_card(
     if not city:
         return None
     identity = _fallback_identity(property_type, title, location, area, rooms)
+    card_text = card.get_text(" ", strip=True)
+    facts = extract_alert_facts(f"{title} {card_text}")
+    condition = classify_property_condition(f"{title} {card_text}")
     listing_data = {
         "source": "otodom",
         "source_listing_id": identity,
@@ -118,11 +122,13 @@ def _parse_card(
         "area_m2": float(area),
         "rooms": rooms,
         "city": city,
-        "description": location,
-        "has_parking": None,
-        "has_garden": None,
-        "has_balcony": None,
-        "has_terrace": None,
+        "description": f"{location}\n{card_text}",
+        "condition": None if condition.value == "unknown" else condition,
+        "has_parking": facts.parking,
+        "parking_description": facts.parking_evidence,
+        "has_garden": facts.garden,
+        "has_balcony": facts.balcony,
+        "has_terrace": facts.terrace,
     }
     if email.sent_at is not None:
         listing_data["fetched_at"] = email.sent_at
