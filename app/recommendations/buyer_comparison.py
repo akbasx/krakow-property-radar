@@ -140,19 +140,42 @@ def format_buyer_shortlist(entries: list[BuyerShortlistEntry]) -> str:
     return "\n".join(lines)
 
 
-def format_property_comparison(candidates) -> str:
+def format_property_comparison(
+    candidates, *, followups_by_listing_id=None, evaluations_by_listing_id=None
+) -> str:
     """Render factual pairwise tradeoffs without declaring a winner."""
 
     if len(candidates) < 2:
         raise ValueError("Comparison requires at least two known buyer candidates.")
+    followups_by_listing_id = followups_by_listing_id or {}
+    evaluations_by_listing_id = evaluations_by_listing_id or {}
     lines = [
         "=== PROPERTY COMPARISON ===",
         "Known-inventory evidence only; this report does not select an overall winner.",
     ]
     for candidate in candidates:
-        lines.extend(("", *_identity_and_core_lines(candidate)))
+        lines.extend(
+            (
+                "",
+                *_identity_and_core_lines(
+                    candidate,
+                    followups_by_listing_id.get(candidate.database_id),
+                    evaluations_by_listing_id.get(candidate.database_id),
+                ),
+            )
+        )
     for left, right in combinations(candidates, 2):
-        lines.extend(("", *_pairwise_lines(left, right)))
+        lines.extend(
+            (
+                "",
+                *_pairwise_lines(
+                    left,
+                    right,
+                    evaluations_by_listing_id.get(left.database_id),
+                    evaluations_by_listing_id.get(right.database_id),
+                ),
+            )
+        )
     return "\n".join(lines)
 
 
@@ -188,7 +211,7 @@ def _shortlist_lines(entry: BuyerShortlistEntry, rank: int) -> list[str]:
     ]
 
 
-def _identity_and_core_lines(candidate) -> list[str]:
+def _identity_and_core_lines(candidate, followup=None, evaluation=None) -> list[str]:
     listing = candidate.listing
     assessment = candidate.buyer_assessment
     assert assessment is not None
@@ -206,10 +229,18 @@ def _identity_and_core_lines(candidate) -> list[str]:
         "Unknown/relevant facts: "
         f"{', '.join(_unknown_facts(candidate)) or 'none identified from this view'}",
         f"Market context: {_market_context(candidate.market_context)}",
+        f"Follow-up: {_followup_status(followup)}"
+        + (
+            f" | viewing: {followup.viewing_at.isoformat()}"
+            if getattr(followup, "viewing_at", None)
+            else ""
+        ),
+        "Buyer observations: " + _evaluation_summary(evaluation),
+        "Latest buyer note: " + (getattr(followup, "latest_note", None) or "none"),
     ]
 
 
-def _pairwise_lines(left, right) -> list[str]:
+def _pairwise_lines(left, right, left_evaluation=None, right_evaluation=None) -> list[str]:
     left_listing = left.listing
     right_listing = right.listing
     return [
@@ -241,6 +272,13 @@ def _pairwise_lines(left, right) -> list[str]:
             _fact(right_listing.construction_year),
         ),
         _compare_field("Condition", left, right, _condition(left), _condition(right)),
+        _compare_field(
+            "Buyer observation",
+            left,
+            right,
+            _evaluation_summary(left_evaluation),
+            _evaluation_summary(right_evaluation),
+        ),
         _compare_field(
             "Market context",
             left,
@@ -358,3 +396,25 @@ def _followup_status(followup) -> str:
 
 def _followup_priority(followup) -> int:
     return {"FAVORITE": 0, "VIEWING_BOOKED": 1}.get(_followup_status(followup), 2)
+
+
+def _evaluation_summary(evaluation) -> str:
+    if evaluation is None:
+        return "not recorded"
+    fields = (
+        ("overall", evaluation.overall_impression),
+        ("condition", evaluation.condition_impression),
+        ("location", evaluation.location_impression),
+        ("noise", evaluation.noise_level),
+        ("light", evaluation.natural_light),
+        ("layout", evaluation.layout_quality),
+        ("renovation", evaluation.renovation_concern),
+    )
+    return (
+        "; ".join(
+            f"{label}={value.value.replace('_', ' ').lower()}"
+            for label, value in fields
+            if value is not None
+        )
+        or "not recorded"
+    )

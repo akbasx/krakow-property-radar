@@ -9,7 +9,9 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
 from app.recommendations.buyer_comparison import format_property_comparison
+from app.recommendations.followup import BuyerFollowupService
 from app.recommendations.service import RecommendationService, RecommendationSettings
+from app.recommendations.viewing import BuyerViewingEvaluationService
 
 
 def main(argv=None) -> int:
@@ -42,7 +44,17 @@ def main(argv=None) -> int:
         missing = [str(value) for value in arguments.listing_ids if value not in by_id]
         if missing:
             parser.error("No current buyer candidate for DB ID(s): " + ", ".join(missing))
-        print(format_property_comparison([by_id[value] for value in arguments.listing_ids]))
+        selected = [by_id[value] for value in arguments.listing_ids]
+        ids = [candidate.database_id for candidate in selected]
+        followups = BuyerFollowupService(repository.session_factory).get_many(ids)
+        evaluations = BuyerViewingEvaluationService(repository.session_factory).get_many(ids)
+        print(
+            format_property_comparison(
+                selected,
+                followups_by_listing_id=followups,
+                evaluations_by_listing_id=evaluations,
+            )
+        )
         return 0
     finally:
         engine.dispose()

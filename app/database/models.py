@@ -73,9 +73,7 @@ class ListingRecord(Base):
     translated_title_tr: Mapped[str | None] = mapped_column(Text)
     translation_source_title: Mapped[str | None] = mapped_column(Text)
     translation_normalization_version: Mapped[int | None] = mapped_column(Integer)
-    inventory_origin: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="MONITORED"
-    )
+    inventory_origin: Mapped[str] = mapped_column(String(20), nullable=False, default="MONITORED")
 
     price_history: Mapped[list[PriceHistoryRecord]] = relationship(
         back_populates="listing",
@@ -149,9 +147,7 @@ class PropertyClusterMember(Base):
     """Explainable membership without changing source-listing identity."""
 
     __tablename__ = "property_cluster_members"
-    __table_args__ = (
-        UniqueConstraint("listing_id", name="uq_property_cluster_listing"),
-    )
+    __table_args__ = (UniqueConstraint("listing_id", name="uq_property_cluster_listing"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     cluster_id: Mapped[int] = mapped_column(
         ForeignKey("property_clusters.id", ondelete="CASCADE"), nullable=False, index=True
@@ -205,13 +201,36 @@ class BuyerPropertyNote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class BuyerViewingEvaluation(Base):
+    """Buyer-owned, structured impressions from an in-person viewing.
+
+    This deliberately points at the existing physical follow-up identity rather
+    than a source listing, so confirmed duplicate records share one evaluation.
+    """
+
+    __tablename__ = "buyer_viewing_evaluations"
+    __table_args__ = (UniqueConstraint("followup_id", name="uq_buyer_viewing_followup"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    followup_id: Mapped[int] = mapped_column(
+        ForeignKey("buyer_property_followups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    overall_impression: Mapped[str | None] = mapped_column(String(20))
+    condition_impression: Mapped[str | None] = mapped_column(String(20))
+    location_impression: Mapped[str | None] = mapped_column(String(20))
+    noise_level: Mapped[str | None] = mapped_column(String(20))
+    natural_light: Mapped[str | None] = mapped_column(String(20))
+    layout_quality: Mapped[str | None] = mapped_column(String(20))
+    renovation_concern: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class NotificationOutboxRecord(Base):
     """Durable Telegram intent retained until confirmed delivery."""
 
     __tablename__ = "notification_outbox"
-    __table_args__ = (
-        UniqueConstraint("event_key", name="uq_notification_outbox_event_key"),
-    )
+    __table_args__ = (UniqueConstraint("event_key", name="uq_notification_outbox_event_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     listing_id: Mapped[int] = mapped_column(

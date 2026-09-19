@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from app.database.models import TelegramControlState
-from app.recommendations.followup import BuyerFollowupService, parse_warsaw_viewing
+from app.recommendations.followup import BuyerFollowupService, FollowupStatus, parse_warsaw_viewing
 from app.telegram.controls import action_status, build_followup_keyboard, parse_followup_callback
 
 LOGGER = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ class TelegramControlService:
         assert status is not None
         try:
             snapshot = self._followups.set_status(listing_id, status)
-        except (LookupError, ValueError):
+        except LookupError, ValueError:
             self._answer(callback_id, "Unable to update this property.")
             return
         self._answer(callback_id, f"Follow-up: {snapshot.status.value}")
@@ -126,7 +126,11 @@ class TelegramControlService:
         if chat_id is None or not isinstance(text, str):
             return
         parts = text.strip().split()
-        if not parts or parts[0].split("@", 1)[0] != "/viewing":
+        command = parts[0].split("@", 1)[0] if parts else ""
+        if command == "/viewed":
+            self._process_viewed_command(chat_id, parts)
+            return
+        if command != "/viewing":
             if parts and parts[0].startswith("/"):
                 self._reply(
                     chat_id, "Unsupported command. Use /viewing <listing-id> YYYY-MM-DD HH:MM"
@@ -140,13 +144,30 @@ class TelegramControlService:
             value = f"{parts[2]} {parts[3]}"
             viewing_at = parse_warsaw_viewing(value)
             snapshot = self._followups.book_viewing(listing_id, viewing_at)
-        except (LookupError, ValueError):
+        except LookupError, ValueError:
             self._reply(chat_id, "Invalid property or viewing time. Use YYYY-MM-DD HH:MM.")
             return
         self._reply(
             chat_id,
             f"DB {snapshot.listing_id} follow-up: VIEWING_BOOKED at "
             f"{viewing_at.strftime('%Y-%m-%d %H:%M')} Europe/Warsaw.",
+        )
+
+    def _process_viewed_command(self, chat_id: int, parts: list[str]) -> None:
+        """Mark an authorized property as viewed; detailed impressions stay in the CLI."""
+
+        if len(parts) != 2:
+            self._reply(chat_id, "Usage: /viewed <listing-id>")
+            return
+        try:
+            snapshot = self._followups.set_status(int(parts[1]), FollowupStatus.VIEWED)
+        except LookupError, ValueError:
+            self._reply(chat_id, "Invalid property or follow-up transition.")
+            return
+        self._reply(
+            chat_id,
+            f"DB {snapshot.listing_id} follow-up: VIEWED. "
+            "Use the CLI to add detailed viewing observations.",
         )
 
     def _refresh_controls(self, callback: dict[str, object], snapshot) -> None:

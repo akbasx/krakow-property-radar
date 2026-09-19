@@ -47,6 +47,7 @@ def test_database_initialization_creates_required_tables(
     assert set(inspect(engine).get_table_names()) == {
         "backfill_receipts",
         "buyer_property_followups",
+        "buyer_viewing_evaluations",
         "buyer_property_notes",
         "listing_identity_aliases",
         "listings",

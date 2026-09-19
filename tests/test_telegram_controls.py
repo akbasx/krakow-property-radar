@@ -67,17 +67,17 @@ def make_services(tmp_path: Path):
     factory = sessionmaker(engine, expire_on_commit=False)
     repository = ListingRepository(factory)
     api = FakeControlApi()
-    controls = TelegramControlService(
-        BuyerFollowupService(factory), api, allowed_user_id=123
-    )
+    controls = TelegramControlService(BuyerFollowupService(factory), api, allowed_user_id=123)
     return engine, factory, repository, api, controls, TelegramControlStateService(factory)
 
 
 def seed(
     repository: ListingRepository, *, source: str = "mock", source_listing_id: str = "one"
 ) -> int:
-    listing = MockSourceAdapter().fetch_listings()[0].model_copy(
-        update={"source": source, "source_listing_id": source_listing_id}
+    listing = (
+        MockSourceAdapter()
+        .fetch_listings()[0]
+        .model_copy(update={"source": source, "source_listing_id": source_listing_id})
     )
     repository.upsert_observation(listing)
     with repository.session_factory() as session:
@@ -101,9 +101,7 @@ def callback(
 def test_keyboard_is_compact_and_keeps_only_local_identity() -> None:
     keyboard = build_followup_keyboard(65)
     callback_values = [
-        button["callback_data"]
-        for row in keyboard["inline_keyboard"]
-        for button in row
+        button["callback_data"] for row in keyboard["inline_keyboard"] for button in row
     ]
 
     assert all(len(value.encode("utf-8")) <= 64 for value in callback_values)
@@ -162,6 +160,28 @@ def test_valid_later_transition_can_mark_booked_viewing_as_viewed(tmp_path: Path
     assert service.get(listing_id).status is FollowupStatus.VIEWED
     assert api.answers[-1] == ("callback-1", "Follow-up: VIEWED")
     assert "fu:" in str(api.refreshes[-1]["reply_markup"])
+    engine.dispose()
+
+
+def test_authorized_viewed_command_marks_property_viewed(tmp_path: Path) -> None:
+    engine, _, repository, api, controls, _ = make_services(tmp_path)
+    listing_id = seed(repository)
+
+    controls.process_update(
+        {
+            "message": {
+                "from": {"id": 123},
+                "chat": {"id": 99},
+                "text": f"/viewed {listing_id}",
+            }
+        }
+    )
+
+    assert (
+        BuyerFollowupService(repository.session_factory).get(listing_id).status
+        is FollowupStatus.VIEWED
+    )
+    assert "VIEWED" in api.replies[-1][1]
     engine.dispose()
 
 
@@ -348,6 +368,7 @@ def test_worker_retries_transient_failure_with_backoff(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError):
         worker.run_once()
     assert pauses == []
+
     # The forever loop owns backoff; interrupt after the successful retry.
     def stop_after_retry(seconds: int) -> None:
         pauses.append(seconds)

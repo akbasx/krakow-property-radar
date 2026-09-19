@@ -153,9 +153,23 @@ def test_compare_cli_handles_two_candidates_without_delivery(monkeypatch, capsys
 
     monkeypatch.setattr(compare_properties.Path, "is_file", lambda _self: True)
     monkeypatch.setattr(compare_properties, "create_database_engine", lambda _url: Engine())
-    monkeypatch.setattr(compare_properties, "ListingRepository", lambda _factory: object())
+    monkeypatch.setattr(
+        compare_properties,
+        "ListingRepository",
+        lambda _factory: type("Repository", (), {"session_factory": object()})(),
+    )
     monkeypatch.setattr(compare_properties, "load_search_profile", lambda _path: object())
     monkeypatch.setattr(compare_properties, "RecommendationService", Service)
+    monkeypatch.setattr(
+        compare_properties,
+        "BuyerFollowupService",
+        lambda _factory: type("Followups", (), {"get_many": lambda _self, _ids: {}})(),
+    )
+    monkeypatch.setattr(
+        compare_properties,
+        "BuyerViewingEvaluationService",
+        lambda _factory: type("Evaluations", (), {"get_many": lambda _self, _ids: {}})(),
+    )
 
     assert compare_properties.main(["65", "109"]) == 0
     output = capsys.readouterr().out
