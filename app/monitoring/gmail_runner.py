@@ -29,6 +29,7 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult, monitor_provider
 from app.scoring import OpportunityScorer, OpportunityTier
 from app.telegram import TelegramClient, TelegramNotificationService, TelegramSettings
+from app.telegram.controls import build_followup_keyboard
 from app.telegram.policy import (
     DUPLICATE_NEW_REASON,
     LOW_PRIORITY_REASON,
@@ -211,7 +212,10 @@ def run_gmail_batch(
                     )
                     if pending.status != "DELIVERED":
                         try:
-                            notification_service.send_rendered(pending.rendered_message)
+                            notification_service.send_rendered(
+                                pending.rendered_message,
+                                reply_markup=_followup_reply_markup(repository, pending.listing_id),
+                            )
                         except Exception as error:
                             repository.record_notification_attempt(
                                 pending.id,
@@ -370,7 +374,10 @@ def _retry_pending_notifications(
 ) -> None:
     for pending in repository.list_pending_notifications():
         try:
-            notification_service.send_rendered(pending.rendered_message)
+            notification_service.send_rendered(
+                pending.rendered_message,
+                reply_markup=_followup_reply_markup(repository, pending.listing_id),
+            )
             repository.record_notification_attempt(pending.id, delivered=True)
             summary.telegram_sent += 1
             filter_result = filter_engine.evaluate(pending.listing)
@@ -397,6 +404,15 @@ def _retry_pending_notifications(
 def _safe_error(error: Exception) -> str:
     text = " ".join(str(error).split())
     return text[:500] or "No error detail."
+
+
+def _followup_reply_markup(repository: ListingRepository, listing_id: int) -> dict[str, object]:
+    """Rebuild compact controls from durable identity rather than serialize markup."""
+
+    from app.recommendations.followup import BuyerFollowupService
+
+    snapshot = BuyerFollowupService(repository.session_factory).get(listing_id)
+    return build_followup_keyboard(snapshot.listing_id, snapshot.status)
 
 
 def _predict_monitoring_result(

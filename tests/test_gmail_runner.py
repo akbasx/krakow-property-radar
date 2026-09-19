@@ -46,9 +46,11 @@ class FakeBatchProvider:
 @dataclass
 class FakeTelegramSender:
     messages: list[str] = field(default_factory=list)
+    reply_markups: list[dict[str, object] | None] = field(default_factory=list)
 
-    def send_message(self, text: str) -> None:
+    def send_message(self, text: str, *, reply_markup: dict[str, object] | None = None) -> None:
         self.messages.append(text)
+        self.reply_markups.append(reply_markup)
 
 
 @pytest.fixture
@@ -293,11 +295,13 @@ class FailingNotificationService:
 class SelectiveFailingSender:
     fail_titles: set[str]
     messages: list[str] = field(default_factory=list)
+    reply_markups: list[dict[str, object] | None] = field(default_factory=list)
 
-    def send_message(self, text: str) -> None:
+    def send_message(self, text: str, *, reply_markup: dict[str, object] | None = None) -> None:
         if any(title in text for title in self.fail_titles):
             raise RuntimeError("offline Telegram")
         self.messages.append(text)
+        self.reply_markups.append(reply_markup)
 
 
 def test_dry_run_reads_state_without_database_or_telegram_mutation(
@@ -536,6 +540,11 @@ def test_new_buyer_fit_controls_notification_intent(
     # Initial observations establish the current price; a later change writes history.
     assert _price_history_count(engine) == 0
     assert len(sender.messages) == int(expected_sent)
+    if expected_sent:
+        assert sender.reply_markups[0] is not None
+        assert "fu:" in str(sender.reply_markups[0])
+    else:
+        assert sender.reply_markups == []
     assert len(_outbox_rows(engine)) == int(expected_sent)
     assert summary.telegram_sent == int(expected_sent)
     assert summary.telegram_skipped == int(not expected_sent)
@@ -610,6 +619,11 @@ def test_price_drop_buyer_fit_controls_notification_intent(
     assert summary.event_counts[ListingEventType.PRICE_DROP] == 1
     assert _price_history_count(engine) == 1
     assert len(sender.messages) == int(expected_sent)
+    if expected_sent:
+        assert sender.reply_markups[0] is not None
+        assert "fu:" in str(sender.reply_markups[0])
+    else:
+        assert sender.reply_markups == []
     assert len(_outbox_rows(engine)) == int(expected_sent)
     assert summary.telegram_sent == int(expected_sent)
     assert summary.telegram_skipped == int(not expected_sent)
@@ -762,6 +776,8 @@ def test_failed_new_stays_pending_and_next_run_retries_without_duplicate(
     assert second.event_counts[ListingEventType.UNCHANGED] == 1
     assert second.telegram_sent == 1
     assert len(successful.messages) == 1
+    assert successful.reply_markups[0] is not None
+    assert "fu:" in str(successful.reply_markups[0])
     assert _outbox_rows(engine) == [("DELIVERED", 2, ListingEventType.NEW.value)]
     assert third.telegram_sent == 0
     assert len(successful.messages) == 1

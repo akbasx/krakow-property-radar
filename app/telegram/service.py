@@ -1,5 +1,6 @@
 """Notification orchestration kept separate from monitoring."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -13,7 +14,9 @@ from app.translation.service import TitleTranslationService
 class MessageSender(Protocol):
     """Minimal outbound client contract used by the notification service."""
 
-    def send_message(self, text: str) -> None:
+    def send_message(
+        self, text: str, *, reply_markup: Mapping[str, object] | None = None
+    ) -> None:
         """Send one rendered message."""
         ...
 
@@ -91,11 +94,16 @@ class TelegramNotificationService:
         message = self._formatter.format(monitoring_result)
         return NotificationResult(False, None, message, event_type)
 
-    def send_rendered(self, message: str) -> None:
+    def send_rendered(
+        self, message: str, *, reply_markup: Mapping[str, object] | None = None
+    ) -> None:
         """Deliver one already-rendered durable outbox payload."""
 
         if self._dry_run:
             return
         if self._client is None:
             raise RuntimeError("Telegram client is required when dry_run is false.")
-        self._client.send_message(message)
+        if reply_markup is None:
+            self._client.send_message(message)
+        else:
+            self._client.send_message(message, reply_markup=reply_markup)

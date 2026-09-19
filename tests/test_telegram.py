@@ -137,6 +137,24 @@ def test_client_uses_configured_chat_id() -> None:
     }
 
 
+def test_client_can_send_inline_reply_markup() -> None:
+    captured_payload: dict[str, object] = {}
+    markup = {"inline_keyboard": [[{"text": "Contacted", "callback_data": "fu:65:CONTACTED"}]]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payload.update(request.read() and __import__("json").loads(request.content))
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = TelegramClient(
+            TelegramSettings("test-token", "configured-chat"), http_client=http_client
+        )
+        client.send_message("Hello", reply_markup=markup)
+
+    assert captured_payload["reply_markup"] == markup
+    assert captured_payload["chat_id"] == "configured-chat"
+
+
 @pytest.mark.parametrize(
     "response_factory",
     [

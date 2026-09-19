@@ -1,7 +1,7 @@
 """Persistent, buyer-owned follow-up state for known property candidates."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 
 from sqlalchemy import inspect, select
@@ -61,6 +61,12 @@ _TRANSITIONS = {
     FollowupStatus.FAVORITE: {FollowupStatus.VIEWED, FollowupStatus.REJECTED},
     FollowupStatus.REJECTED: set(),
 }
+
+
+def allowed_followup_transitions(status: FollowupStatus) -> frozenset[FollowupStatus]:
+    """Expose the existing workflow's valid next states for presentation layers."""
+
+    return frozenset(_TRANSITIONS[status])
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +207,38 @@ class BuyerFollowupService:
             record.updated_at = timestamp
             target = _target_from_record(record)
             return _snapshot(session, record, target)
+
+
+def parse_warsaw_viewing(value: str) -> datetime:
+    """Parse a local Warsaw appointment without requiring an external tzdata package.
+
+    Poland follows the EU daylight-saving rule. Ambiguous/nonexistent clock times at
+    the two DST transitions are rejected so buyer appointments are never guessed.
+    """
+
+    try:
+        local = datetime.strptime(value, "%Y-%m-%d %H:%M")
+    except ValueError as error:
+        raise ValueError("Viewing time must be YYYY-MM-DD HH:MM.") from error
+    dst_start = _last_sunday(local.year, 3).replace(hour=2)
+    dst_end = _last_sunday(local.year, 10).replace(hour=3)
+    if dst_start <= local < dst_start + timedelta(hours=1):
+        raise ValueError("Viewing time does not exist during the Warsaw DST change.")
+    if dst_end - timedelta(hours=1) <= local < dst_end:
+        raise ValueError("Viewing time is ambiguous during the Warsaw DST change.")
+    offset = 2 if dst_start <= local < dst_end else 1
+    return local.replace(tzinfo=timezone(timedelta(hours=offset), name="Europe/Warsaw"))
+
+
+def _last_sunday(year: int, month: int) -> datetime:
+    """Return midnight on the final Sunday in a month for EU DST calculation."""
+
+    if month == 12:
+        following = datetime(year + 1, 1, 1)
+    else:
+        following = datetime(year, month + 1, 1)
+    final_day = following - timedelta(days=1)
+    return final_day - timedelta(days=(final_day.weekday() + 1) % 7)
 
 
 @dataclass(frozen=True, slots=True)

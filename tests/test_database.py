@@ -49,12 +49,13 @@ def test_database_initialization_creates_required_tables(
         "buyer_property_followups",
         "buyer_property_notes",
         "listing_identity_aliases",
-            "listings",
-            "notification_outbox",
+        "listings",
+        "notification_outbox",
         "price_history",
         "property_cluster_members",
         "property_clusters",
         "recommendations",
+        "telegram_control_state",
     }
 
 

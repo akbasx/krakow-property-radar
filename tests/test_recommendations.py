@@ -639,9 +639,14 @@ def test_normal_new_alert_marks_recommendation(components):
         "message", "FakeParser", [value]
     )])
     messages = []
+
+    class Sender:
+        def send_message(self, text, *, reply_markup=None):
+            messages.append(text)
+
     summary = run_gmail_batch(
         provider, service.filter, repository,
-        TelegramNotificationService(SimpleNamespace(send_message=messages.append)),
+        TelegramNotificationService(Sender()),
         dry_run=False,
     )
     assert summary.telegram_sent == 1

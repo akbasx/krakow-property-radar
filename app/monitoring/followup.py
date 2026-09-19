@@ -8,14 +8,17 @@ import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.recommendations.buyer_comparison import follow_up_questions
-from app.recommendations.followup import BuyerFollowupService, FollowupStatus
+from app.recommendations.followup import (
+    BuyerFollowupService,
+    FollowupStatus,
+    parse_warsaw_viewing,
+)
 from app.recommendations.service import RecommendationService, RecommendationSettings
 
 _DATABASE_PATH = Path("data/property_radar.db")
@@ -181,13 +184,7 @@ def _print_show(candidate, snapshot) -> None:
 
 
 def _parse_viewing(value: str) -> datetime:
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError as error:
-        raise ValueError("Viewing time must be YYYY-MM-DD HH:MM.") from error
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZoneInfo("Europe/Warsaw"))
-    return parsed
+    return parse_warsaw_viewing(value)
 
 
 def _status_priority(status: FollowupStatus) -> int:

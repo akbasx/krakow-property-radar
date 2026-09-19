@@ -64,6 +64,7 @@ class PendingNotification:
     rendered_message: str
     status: str
     attempts: int
+    listing_id: int
     listing: PropertyListing
 
 
@@ -178,6 +179,7 @@ class ListingRepository:
             rendered_message=record.rendered_message,
             status=record.status,
             attempts=record.attempts,
+            listing_id=record.listing_id,
             listing=record_to_listing(listing_record),
         )
 

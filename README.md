@@ -441,7 +441,8 @@ authoritative. A local, network-free preview is available with:
 .\.venv\Scripts\python.exe -m app.translation.preview_title "Dwupoziomowe | Z ogrodem | 2 km od Krakowa | 2 MP"
 ```
 
-Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when
+Telegram delivery is outbound for notifications; a separately started, private local
+control worker handles authenticated inbound follow-up callbacks. `NEW` and `PRICE_DROP` events may notify when
 their filter decision is `MATCH` or `REVIEW` and the buyer-fit class is
 `STRONG_CANDIDATE` or `WORTH_REVIEWING`. `LOW_PRIORITY` observations still persist,
 retain price history, participate in duplicate detection, and remain visible in the
@@ -485,6 +486,77 @@ Preview currently persisted listings with current filter reasons, still without 
 ```
 
 Future live delivery requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Store them in local environment variables or `.env`; never commit `.env`. Live connectivity is an explicit manual action through `python -m app.telegram.test_connection` and never runs automatically.
+
+### Private Telegram follow-up controls
+
+Property notifications for persisted `NEW` and `PRICE_DROP` listings include compact
+inline controls for the existing buyer workflow: **Needs info**, **Contacted**,
+**Viewing**, **Favorite**, and **Reject**. The callback contains only a compact local
+listing ID and action (for example `fu:65:CONTACTED`); the server resolves confirmed
+duplicate clusters through the existing follow-up service. `POSSIBLE` duplicates remain
+independent. A status change refreshes the source message controls, while reopening a
+rejected property still requires the existing explicit `--force` CLI workflow.
+
+Inbound controls are handled by one separate local long-polling worker, not the
+10-minute Gmail runner. Configure the authorized private user ID only in ignored local
+settings:
+
+```dotenv
+TELEGRAM_ALLOWED_USER_ID=<numeric-private-user-id>
+```
+
+Start the worker manually when production Telegram control is intended:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.telegram.control_runner
+```
+
+Its safe diagnostic mode performs no Telegram API call and consumes no updates:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.telegram.control_runner --dry-run
+```
+
+Only the configured user ID can change local follow-up state. Unauthorized callbacks
+are acknowledged without revealing property data and do not write the database. The
+worker persists its last processed Telegram update ID in SQLite, making restart/retry
+safe. Do not run another `getUpdates` diagnostic or worker while this worker is active:
+Telegram long polling must have one consumer.
+
+The Viewing button never invents an appointment. Send the explicit command in the
+authorized chat instead:
+
+```text
+/viewing 65 2026-09-21 18:30
+```
+
+This delegates to the existing `book-viewing` behavior and interprets the input in
+`Europe/Warsaw` time. Commands are deliberately limited; buyer shortlist and full CLI
+operations remain local commands.
+
+For unattended Windows use, the launcher uses the project virtual environment directly,
+forces UTF-8 for console/log capture, appends to `logs\telegram_control.log`, and holds
+an exclusive `logs\telegram_control.lock` while the worker is alive:
+
+```powershell
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\run_telegram_control.ps1
+```
+
+Do not register it automatically. To create the recommended per-user logon task after
+review, run the following in PowerShell from the project root:
+
+```powershell
+$taskName = "Krakow Property Radar - Telegram Control"
+$scriptPath = (Resolve-Path ".\scripts\run_telegram_control.ps1").Path
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Description "Local Telegram buyer follow-up controls" -Force
+```
+
+The task asks Task Scheduler to retry up to three failures at one-minute intervals. The
+launcher does not depend on an activated virtual environment or an interactive console
+code page, and it never logs tokens.
 
 ## Gmail alert ingestion
 
