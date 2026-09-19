@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-TRANSLATION_NORMALIZATION_VERSION = 2
+TRANSLATION_NORMALIZATION_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,15 +22,14 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bm\.?\s*p\.?(?!\w)", re.IGNORECASE), "park yeri"),
     (
         re.compile(
-            r"\b(\d+)\s+(?:miejsca|miejsc)\s+(?:postojowe|postojowych|parkingowe|parkingowych)\b",
+            r"\b(\d+)\s+(?:miejsca|miejsc)\s+"
+            r"(?:postojowe|postojowych|parkingowe|parkingowych)\b",
             re.IGNORECASE,
         ),
         r"\1 park yeri",
     ),
     (
-        re.compile(
-            r"\b(\d+(?:[.,]\d+)?)\s*m(?:2|²)\s+ogrodu\b", re.IGNORECASE
-        ),
+        re.compile(r"\b(\d+(?:[.,]\d+)?)\s*m(?:2|²)\s+ogrodu\b", re.IGNORECASE),
         r"\1 m² bahçe",
     ),
     (re.compile(r"\b(\d+)\s+poko(?:i|je)\b", re.IGNORECASE), r"\1 oda"),
@@ -44,6 +43,13 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\bpoddasze\s+do\s+adaptacji\b", re.IGNORECASE),
         "dönüşüme uygun çatı katı",
     ),
+    (
+        re.compile(r"\bstan\s+surowy\s+zamkni(?:e|ę|\?)ty\b", re.IGNORECASE),
+        "kapalı kaba inşaat",
+    ),
+    (re.compile(r"\bstan\s+surowy\s+otwarty\b", re.IGNORECASE), "açık kaba inşaat"),
+    (re.compile(r"\bstan\s+surowy\b", re.IGNORECASE), "kaba inşaat"),
+    (re.compile(r"\bdo\s+adaptacji\b", re.IGNORECASE), "uyarlama gerekli"),
     (re.compile(r"\bkomórka\s+lokatorska\b", re.IGNORECASE), "depo alanı"),
     (re.compile(r"\bstan\s+deweloperski\b", re.IGNORECASE), "geliştirici teslim durumu"),
     (re.compile(r"\brynek\s+pierwotny\b", re.IGNORECASE), "birincil piyasa"),
@@ -74,9 +80,8 @@ def protect_title(title: str) -> ProtectedTitle:
     text = title
     replacements: list[tuple[str, str]] = []
     for pattern, replacement in _RULES:
-        def replace(
-            match: re.Match[str], replacement: str = replacement
-        ) -> str:
+
+        def replace(match: re.Match[str], replacement: str = replacement) -> str:
             translated = match.expand(replacement)
             placeholder = f"__KPR_GLOSSARY_{len(replacements):03d}__"
             while placeholder in title:

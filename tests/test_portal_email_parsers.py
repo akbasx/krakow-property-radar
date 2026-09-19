@@ -14,7 +14,7 @@ from app.gmail.parsers import (
     NieruchomosciOnlineEmailParser,
     default_email_parsers,
 )
-from app.models.property_listing import PropertyType
+from app.models.property_listing import PropertyCondition, PropertyType
 
 ZL = "z\u0142"
 M2 = "m\u00b2"
@@ -134,6 +134,25 @@ def test_nieruchomosci_online_drops_voivodeship_and_infers_explicit_garden() -> 
     assert listing.city == KRAKOW
     assert listing.district is None
     assert listing.has_garden is True
+
+
+def test_shared_alert_parser_normalizes_explicit_major_work_condition() -> None:
+    url = "https://rzasca.nieruchomosci-online.pl/dom,na-sprzedaz/26990000.html"
+    listing = NieruchomosciOnlineEmailParser().parse(
+        email(
+            sender="support@nieruchomosci-online.pl",
+            subject=f"1 nowe ogłoszenie [{KRAKOW}]",
+            html=portal_card(
+                url,
+                title="Dom stan surowy zamknięty",
+                location=f"Rząska, {MALOPOLSKIE}",
+                price=f"890 000 {ZL}",
+                details=f"120 {M2} | 4 pokoje",
+            ),
+        )
+    )[0]
+
+    assert listing.condition is PropertyCondition.NEEDS_RENOVATION
 
 
 def test_garden_stays_unknown_without_positive_title_evidence() -> None:

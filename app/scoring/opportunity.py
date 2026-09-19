@@ -7,6 +7,7 @@ from math import exp
 from app.filters.hard_filter import FilterDecision, FilterResult
 from app.models.property_listing import PropertyCondition, PropertyListing
 from app.models.search_profile import SearchProfile
+from app.normalize import effective_property_condition
 
 DEFAULT_SHORTLIST_THRESHOLD = 65
 
@@ -107,9 +108,18 @@ class OpportunityScorer:
             PropertyCondition.MODERN,
             PropertyCondition.FULLY_RENOVATED,
         }
-        if listing.condition in preferred_conditions:
+        condition = effective_property_condition(
+            explicit=listing.condition,
+            title=listing.title,
+            description=listing.description,
+        )
+        if condition in preferred_conditions:
             points += 5
-            reasons.append(f"Condition confirmed: {listing.condition.value.replace('_', ' ')}")
+            reasons.append(f"Condition confirmed: {condition.value.replace('_', ' ')}")
+        elif condition is PropertyCondition.NEEDS_RENOVATION:
+            # This is an explicit negative fact, not an inference from missing data.
+            points -= 10
+            cautions.append("Major renovation required")
 
         score = max(0, min(100, round(points)))
         if outside_city and self.profile.outside_city.requires_value_advantage:
@@ -123,7 +133,7 @@ class OpportunityScorer:
                     listing.construction_year is not None
                     and listing.construction_year
                     >= self.profile.construction.preferred_min_year,
-                    listing.condition in preferred_conditions,
+                    condition in preferred_conditions,
                 )
             )
             if positive_groups < 3:

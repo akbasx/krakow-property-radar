@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
+from app.normalize import classify_property_condition
 
 SPACE_PATTERN = re.compile(r"[\s\u00a0\u202f]+")
 PRICE_PATTERN = re.compile(
@@ -156,6 +157,7 @@ def listing_from_card(
         candidates = [item for item in candidates if item.casefold() != city.casefold()]
         district = candidates[-1] if candidates else None
     floor, total_floors = parse_floor(card_text)
+    condition = classify_property_condition(f"{title} {card_text}")
     listing_data = {
         "source": source,
         "source_listing_id": source_listing_id,
@@ -173,6 +175,7 @@ def listing_from_card(
         "floor": floor,
         "total_floors": total_floors,
         "construction_year": parse_year(card_text),
+        "condition": None if condition.value == "unknown" else condition,
         "has_parking": True if re.search(r"\b(?:gara\u017c\w*|miejscem parkingowym)\b", f"{title} {card_text}", re.IGNORECASE) else None,
         "has_garden": True if re.search(r"\b(?:z\s+ogrodem|z\s+ogr\u00f3dkiem|ogro(?:d|dek|dem))\b", f"{title} {card_text}", re.IGNORECASE) else None,
     }

@@ -1,0 +1,66 @@
+"""Conservative Polish property-condition normalization."""
+
+import re
+
+from app.models.property_listing import PropertyCondition
+
+_NEEDS_RENOVATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bdo\s+generalnego\s+remontu\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+remontu\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+adaptacji\b", re.IGNORECASE),
+    re.compile(r"\bstan\s+surowy(?:\s+otwarty|\s+zamkni[eę]ty)?\b", re.IGNORECASE),
+)
+_FULLY_RENOVATED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bpo\s+remoncie\b", re.IGNORECASE),
+    re.compile(r"\bwyremontowan\w*\b", re.IGNORECASE),
+    re.compile(r"\bgotow\w*\s+do\s+zamieszkania\b", re.IGNORECASE),
+)
+_MODERN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bwysoki\s+standard\b", re.IGNORECASE),
+)
+_NEW_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bstan\s+deweloperski\b", re.IGNORECASE),
+    re.compile(r"\bnowe\b", re.IGNORECASE),
+)
+
+
+def classify_property_condition(text: str | None) -> PropertyCondition:
+    """Return a normalized condition only when Polish wording is explicit."""
+
+    if not text:
+        return PropertyCondition.UNKNOWN
+    normalized = " ".join(text.split())
+    if _matches_any(normalized, _FULLY_RENOVATED_PATTERNS):
+        return PropertyCondition.FULLY_RENOVATED
+    if _matches_any(normalized, _NEEDS_RENOVATION_PATTERNS):
+        return PropertyCondition.NEEDS_RENOVATION
+    if _matches_any(normalized, _NEW_PATTERNS):
+        return PropertyCondition.NEW
+    if _matches_any(normalized, _MODERN_PATTERNS):
+        return PropertyCondition.MODERN
+    return PropertyCondition.UNKNOWN
+
+
+def effective_property_condition(
+    *,
+    explicit: PropertyCondition | None,
+    title: str,
+    description: str | None = None,
+) -> PropertyCondition:
+    """Prefer stored normalization, falling back to original Polish text."""
+
+    text = " ".join(value for value in (title, description) if value)
+    classified = classify_property_condition(text)
+    if (
+        explicit is PropertyCondition.NEW
+        and classified is PropertyCondition.UNKNOWN
+        and re.search(r"\bnow(?:y|a|ego|ym)\b", text, re.IGNORECASE)
+    ):
+        return PropertyCondition.UNKNOWN
+    if explicit is not None and explicit is not PropertyCondition.UNKNOWN:
+        return explicit
+    return classified
+
+
+def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
+    return any(pattern.search(text) for pattern in patterns)

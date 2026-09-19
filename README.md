@@ -269,7 +269,7 @@ Explicit delivery, when desired:
 Delivery stores snapshots in the separate additive `recommendations` table only after
 Telegram succeeds. Normal eligible alerts also record shortlisted deliveries, preventing
 an immediate dedicated Top Pick repeat. Only the small send batch may request missing
-Turkish translations. Normal NEW/PRICE_DROP notification eligibility is unchanged.
+Turkish translations.
 The send command shares the Windows launcher's exclusive lock file to avoid overlapping
 scheduled runs. Run direct Python monitoring commands sequentially. As with any remote
 send followed by a local commit, a crash between delivery and recording can require
@@ -408,7 +408,13 @@ authoritative. A local, network-free preview is available with:
 .\.venv\Scripts\python.exe -m app.translation.preview_title "Dwupoziomowe | Z ogrodem | 2 km od Krakowa | 2 MP"
 ```
 
-Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when their filter decision is `MATCH` or `REVIEW`. Rejected listings, unchanged prices, price increases, and missing events remain silent.
+Telegram notifications are outbound-only. `NEW` and `PRICE_DROP` events may notify when
+their filter decision is `MATCH` or `REVIEW` and the buyer-fit class is
+`STRONG_CANDIDATE` or `WORTH_REVIEWING`. `LOW_PRIORITY` observations still persist,
+retain price history, participate in duplicate detection, and remain visible in the
+read-only buyer-ranking report, but create no immediate Telegram outbox intent. Rejected
+listings, unchanged prices, price increases, and missing events remain silent. Existing
+pending outbox rows are retried unchanged; delivered rows remain idempotent.
 
 ### Optional Polish-to-Turkish title translation
 
@@ -512,8 +518,8 @@ Dry-run reads Gmail using the existing read-only scope and evaluates the same pa
 normalizer, hard-filter, scorer, event detector, confirmed-cluster matcher, and Telegram
 notification policy used by production. For every listing it prints normalized facts,
 filter and score explanations, the simulated same-source event, confirmed/POSSIBLE
-duplicate context, and one of `WOULD_SEND`, `WOULD_SUPPRESS`, or `SILENT` with the exact
-reason.
+duplicate context, and one of `WOULD_SEND`, `WOULD_RETRY`, `WOULD_SUPPRESS_LOW_PRIORITY`,
+`WOULD_SUPPRESS_DUPLICATE`, or `SILENT` with the exact reason.
 
 The SQLite database is opened in read-only mode. Dry-run does not write listings, price
 history, clusters, translations, or timestamps; does not instantiate the Telegram or
@@ -674,6 +680,41 @@ Unregister-ScheduledTask -TaskName "Krakow Property Radar" -Confirm:$false
 5. On **Settings**, enable **Run task as soon as possible after a scheduled start is missed**, select **Do not start a new instance** when already running, and disable any execution-time cutoff.
 6. On **Conditions**, allow starting on battery and do not stop the task when switching to battery power if this machine can run unattended on battery.
 7. Save the task, provide the account password when prompted, then use **Run** once and inspect `logs\property_radar.log`.
+
+## Buyer-specific Top Picks
+
+Top Picks answer a buyer-specific question: which currently known physical homes are the
+strongest purchase candidates? Hard eligibility comes first. The ranking then combines
+buyer-profile fit, explicit information confidence, and a deliberately small
+known-inventory price-context adjustment. The price comparison is not
+a valuation or a bargain claim: a lower supported known-inventory median can add at most
+four ranking points and cannot make a poor-fit home outrank a strong fit.
+
+Confidence is separate from factual inference. Unknown parking is `LOW` confidence and
+reduces rank; missing year, condition, or outdoor-space details produces `MEDIUM`
+confidence. Verified parking plus complete useful details can be `HIGH`. The
+buyer-facing classes are `STRONG_CANDIDATE`, `WORTH_REVIEWING`, and `LOW_PRIORITY`.
+Top Picks return only the first two, so they do not fill a quota with weak candidates.
+Known major-renovation needs reduce personal fit; missing facts do not fabricate a
+negative condition.
+
+Confirmed cross-source clusters contribute one deterministic representative while source
+records and price history remain independent. Very strong `POSSIBLE` duplicate overlap
+may suppress one presentation candidate, but those records are not merged and the
+cluster tables remain unchanged.
+
+Inspect the current buyer ranking locally, without delivery, Gmail, translation, or
+writes:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.monitoring.buyer_ranking --limit 10
+```
+
+The report separates `STRONG_CANDIDATE`, `WORTH_REVIEWING`, and `LOW_PRIORITY` entries.
+It includes database/source identity, cluster context, home type, location, price, area,
+PLN/m², rooms, parking, year, detected condition, personal fit, confidence, neutral
+market context, positives, and tradeoffs. It reports known inventory only; it does not
+prove current availability.
 
 ## Local development setup
 

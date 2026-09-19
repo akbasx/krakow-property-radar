@@ -8,7 +8,7 @@ from app.events.models import ListingEventType
 from app.filters.hard_filter import FilterDecision
 from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
-from app.scoring import OpportunityTier
+from app.scoring import BuyerAssessmentService, OpportunityTier
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -54,6 +54,9 @@ class TelegramMessageFormatter:
         optional_features = self._optional_features(listing)
         if optional_features:
             sections.append(optional_features)
+        buyer_section = self._buyer_fit_section(result)
+        if buyer_section:
+            sections.append(buyer_section)
         shortlist_section = self._shortlist_section(result)
         if shortlist_section:
             sections.append(shortlist_section)
@@ -91,6 +94,40 @@ class TelegramMessageFormatter:
                 f"(n={context.duplicate_sensitivity_sample_size})"
             )
         lines.append(context.caveat)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _buyer_fit_section(result: MonitoringResult) -> str:
+        opportunity = result.opportunity_score
+        if opportunity is None:
+            return ""
+        assessment = BuyerAssessmentService().assess(
+            result.listing,
+            result.filter_result,
+            opportunity,
+            result.market_context,
+        )
+        lines = [
+            f"🎯 Buyer fit: {assessment.recommendation_class.value}",
+            f"Confidence: {assessment.confidence.value}",
+        ]
+        if assessment.positives:
+            lines.extend(["", "Why:"])
+            lines.extend(
+                f"• {escape(reason)}" for reason in assessment.positives[:4]
+            )
+        if assessment.cautions:
+            lines.extend(["", "Tradeoffs:"])
+            cautions = sorted(
+                assessment.cautions,
+                key=lambda caution: (
+                    not caution.startswith("Major renovation/completion"),
+                    caution,
+                ),
+            )
+            lines.extend(
+                f"• {escape(caution)}" for caution in cautions[:4]
+            )
         return "\n".join(lines)
 
     @staticmethod

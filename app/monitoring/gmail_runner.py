@@ -29,7 +29,12 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult, monitor_provider
 from app.scoring import OpportunityScorer, OpportunityTier
 from app.telegram import TelegramClient, TelegramNotificationService, TelegramSettings
-from app.telegram.policy import NotificationPolicy
+from app.telegram.policy import (
+    DUPLICATE_NEW_REASON,
+    LOW_PRIORITY_REASON,
+    NotificationPolicy,
+    NotificationPolicyResult,
+)
 from app.translation import (
     TitleTranslationService,
     TranslationSettings,
@@ -116,7 +121,7 @@ def run_gmail_batch(
     """Run the existing layers with per-message and per-listing failure isolation."""
 
     summary = GmailRunSummary()
-    notification_policy = NotificationPolicy()
+    notification_policy = NotificationPolicy(filter_engine.profile)
     scorer = OpportunityScorer(filter_engine.profile)
     if not dry_run and repository is not None and notification_service is not None:
         _retry_pending_notifications(
@@ -149,7 +154,7 @@ def run_gmail_batch(
                     )
                     policy_result = notification_policy.evaluate(monitoring_result)
                     event = monitoring_result.listing_event
-                    action = _telegram_action(monitoring_result, policy_result.should_notify)
+                    action = _telegram_action(policy_result)
                     if _has_pending_notification(repository, listing):
                         action = "WOULD_RETRY"
                         policy_result = type(policy_result)(
@@ -190,6 +195,11 @@ def run_gmail_batch(
                     observed_at=email_result.observed_at,
                 )[0]
                 _record_monitoring_result(summary, monitoring_result)
+                policy_result = notification_policy.evaluate(monitoring_result)
+                if not policy_result.should_notify:
+                    summary.telegram_skipped += 1
+                    continue
+
                 notification_result = notification_service.prepare(monitoring_result)
                 if notification_result.rendered_message is not None:
                     pending = repository.enqueue_notification(
@@ -312,14 +322,16 @@ def _possible_duplicate_ids(
     )
 
 
-def _telegram_action(result: MonitoringResult, should_notify: bool) -> str:
+def _telegram_action(policy_result: NotificationPolicyResult) -> str:
+    """Name each dry-run outcome so an operator can see the suppression cause."""
+
+    should_notify = policy_result.should_notify
     if should_notify:
         return "WOULD_SEND"
-    if result.cross_source_duplicate and (
-        result.listing_event is not None
-        and result.listing_event.event_type is ListingEventType.NEW
-    ):
-        return "WOULD_SUPPRESS"
+    if policy_result.skipped_reason == DUPLICATE_NEW_REASON:
+        return "WOULD_SUPPRESS_DUPLICATE"
+    if policy_result.skipped_reason == LOW_PRIORITY_REASON:
+        return "WOULD_SUPPRESS_LOW_PRIORITY"
     return "SILENT"
 
 
@@ -462,7 +474,10 @@ def format_summary(summary: GmailRunSummary) -> str:
         f"Telegram sent: {summary.telegram_sent}",
         f"Telegram skipped: {summary.telegram_skipped}",
         f"WOULD_SEND: {summary.telegram_actions['WOULD_SEND']}",
-        f"WOULD_SUPPRESS: {summary.telegram_actions['WOULD_SUPPRESS']}",
+        "WOULD_SUPPRESS_LOW_PRIORITY: "
+        f"{summary.telegram_actions['WOULD_SUPPRESS_LOW_PRIORITY']}",
+        "WOULD_SUPPRESS_DUPLICATE: "
+        f"{summary.telegram_actions['WOULD_SUPPRESS_DUPLICATE']}",
         f"WOULD_RETRY: {summary.telegram_actions['WOULD_RETRY']}",
         f"SILENT: {summary.telegram_actions['SILENT']}",
         f"Errors: {len(summary.errors)}",
@@ -539,6 +554,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             notification_service = TelegramNotificationService(
                 TelegramClient(telegram_settings),
+                policy=NotificationPolicy(profile),
                 translation_service=translation_service,
             )
 

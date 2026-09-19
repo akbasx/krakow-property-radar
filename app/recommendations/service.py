@@ -2,8 +2,6 @@
 
 import json
 import os
-import re
-import unicodedata
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -19,16 +17,19 @@ from app.database.models import (
     RecommendationRecord,
 )
 from app.deduplication import (
-    POSSIBLE_DUPLICATE_GUARD_SCORE,
     ListingSnapshot,
-    MatchType,
-    compare_listings,
-    completeness_score,
+    group_possible_duplicates,
     select_representative,
 )
 from app.filters import FilterDecision, HardFilterEngine
 from app.models.property_listing import PropertyListing, PropertyType
-from app.scoring import DEFAULT_SHORTLIST_THRESHOLD, OpportunityScore, OpportunityScorer
+from app.scoring import (
+    DEFAULT_SHORTLIST_THRESHOLD,
+    BuyerAssessment,
+    BuyerAssessmentService,
+    OpportunityScore,
+    OpportunityScorer,
+)
 from app.translation.real_estate_glossary import TRANSLATION_NORMALIZATION_VERSION
 
 
@@ -85,6 +86,9 @@ class Candidate:
     inventory_total: int = 0
     database_id: int = 0
     market_context: ListingMarketContext | None = None
+    buyer_assessment: BuyerAssessment | None = None
+    confirmed_cluster_size: int = 1
+    possible_duplicate_ids: tuple[int, ...] = ()
 
 
 def features(listing):
@@ -101,6 +105,7 @@ class RecommendationService:
         self.profile = profile
         self.filter = HardFilterEngine(profile)
         self.scorer = OpportunityScorer(profile)
+        self.buyer_assessor = BuyerAssessmentService(profile)
         self.settings = settings or RecommendationSettings()
 
     def candidates(
@@ -110,6 +115,8 @@ class RecommendationService:
         min_score=65,
         property_type: PropertyType | None = None,
         now=None,
+        buyer_only=False,
+        buyer_report=False,
     ):
         now = now or datetime.now(UTC)
         from app.monitoring.market_benchmark import build_market_context_service
@@ -122,6 +129,7 @@ class RecommendationService:
         with self.repository.session_factory() as session:
             records = session.scalars(select(ListingRecord)).all()
             representative_ids = _representative_listing_ids(session, records)
+            cluster_sizes = _confirmed_cluster_sizes(session)
             for record in records:
                 if record.id not in representative_ids:
                     continue
@@ -135,6 +143,12 @@ class RecommendationService:
                 if filtered.decision is FilterDecision.REJECT:
                     continue
                 opportunity = self.scorer.score(listing, filtered)
+                market_context = market_context_service.evaluate(
+                    listing, listing_id=record.id
+                )
+                assessment = self.buyer_assessor.assess(
+                    listing, filtered, opportunity, market_context
+                )
                 category = self._category(opportunity.score, min_score)
                 ranked.append(
                     Candidate(
@@ -149,9 +163,9 @@ class RecommendationService:
                         else None,
                         category or RecommendationCategory.BEST_AVAILABLE,
                         database_id=record.id,
-                        market_context=market_context_service.evaluate(
-                            listing, listing_id=record.id
-                        ),
+                        market_context=market_context,
+                        buyer_assessment=assessment,
+                        confirmed_cluster_size=cluster_sizes.get(record.id, 1),
                     )
                 )
                 previous_by_identity[(listing.source, listing.source_listing_id)] = (
@@ -171,18 +185,20 @@ class RecommendationService:
         eligible = []
         for rank, candidate in enumerate(ranked, 1):
             category = self._category(candidate.opportunity.score, min_score)
-            if category is None:
+            if category is None and not buyer_report:
                 continue
             candidate = replace(
                 candidate,
-                category=category,
+                category=category or RecommendationCategory.BEST_AVAILABLE,
                 inventory_rank=rank,
                 inventory_total=total,
             )
-            previous = previous_by_identity[
+            if buyer_only and not candidate.buyer_assessment.useful_candidate:
+                continue
+            previous = previous_by_identity.get(
                 (candidate.listing.source, candidate.listing.source_listing_id)
-            ]
-            if previous is None or self.improved(candidate, previous, now):
+            )
+            if buyer_report or previous is None or self.improved(candidate, previous, now):
                 eligible.append(candidate)
 
         absolute = [
@@ -196,6 +212,16 @@ class RecommendationService:
             if candidate.category is RecommendationCategory.BEST_AVAILABLE
         ]
         return self._suppress_near_duplicates(absolute + relative, limit)
+
+    def buyer_candidates(self, **kwargs):
+        """Return only useful buyer-facing candidates for read-only Top Picks."""
+
+        return self.candidates(buyer_only=True, **kwargs)
+
+    def buyer_ranking_candidates(self, **kwargs):
+        """Return a read-only buyer report including low-priority candidates."""
+
+        return self.candidates(buyer_report=True, **kwargs)
 
     def _category(self, score, min_score):
         if score >= max(DEFAULT_SHORTLIST_THRESHOLD, min_score):
@@ -215,8 +241,11 @@ class RecommendationService:
         preferred = any(
             area.casefold() in location_values for area in self.profile.preferred_areas
         )
+        assessment = candidate.buyer_assessment
+        assert assessment is not None
         return (
-            -candidate.opportunity.score,
+            -assessment.ranking_score,
+            -assessment.personal_score,
             candidate.decision is not FilterDecision.MATCH,
             not in_city,
             not preferred,
@@ -228,35 +257,47 @@ class RecommendationService:
 
     @staticmethod
     def _suppress_near_duplicates(candidates, limit):
-        selected = []
-        fingerprints = set()
-        for candidate in candidates:
-            fingerprint = _recommendation_fingerprint(candidate.listing)
-            if fingerprint in fingerprints:
-                continue
-            possible_index = next(
-                (
-                    index
-                    for index, existing in enumerate(selected)
-                    if _is_guarded_possible_duplicate(candidate, existing)
-                ),
-                None,
+        # Confirmed duplicate clusters were reduced to one representative before
+        # ranking. Extremely strong POSSIBLE groups are presentation-only: source
+        # records and cluster tables remain untouched.
+        if len(candidates) <= 1:
+            return candidates[:limit]
+        by_id = {candidate.database_id: candidate for candidate in candidates}
+        snapshots = [
+            ListingSnapshot(
+                candidate.database_id,
+                candidate.listing,
+                candidate.last_seen,
             )
-            if possible_index is not None:
-                existing = selected[possible_index]
-                if _possible_representative_key(candidate) < _possible_representative_key(
-                    existing
-                ):
-                    fingerprints.discard(
-                        _recommendation_fingerprint(existing.listing)
-                    )
-                    selected[possible_index] = candidate
-                    fingerprints.add(fingerprint)
+            for candidate in candidates
+        ]
+        grouped_ids = {}
+        for group in group_possible_duplicates(snapshots):
+            if len(group) <= 1:
                 continue
-            if len(selected) == limit:
+            ids = tuple(item.database_id for item in group)
+            winner = min(
+                ids,
+                key=lambda database_id: candidates.index(by_id[database_id]),
+            )
+            for database_id in ids:
+                grouped_ids[database_id] = (
+                    winner,
+                    tuple(item for item in ids if item != database_id),
+                )
+
+        selected = []
+        for candidate in candidates:
+            winner, related = grouped_ids.get(
+                candidate.database_id, (candidate.database_id, ())
+            )
+            if winner != candidate.database_id:
                 continue
-            fingerprints.add(fingerprint)
+            if related:
+                candidate = replace(candidate, possible_duplicate_ids=related)
             selected.append(candidate)
+            if len(selected) >= limit:
+                break
         return selected
 
     def improved(self, candidate, previous, now):
@@ -318,51 +359,6 @@ class RecommendationService:
         return sent
 
 
-def _recommendation_fingerprint(listing):
-    location = tuple(
-        _normalized(value)
-        for value in (
-            listing.street,
-            listing.neighbourhood,
-            listing.district,
-            listing.city,
-            listing.description,
-        )
-        if value
-    )
-    return (
-        listing.property_type.value,
-        location,
-        listing.price_pln,
-        round(listing.area_m2, 2),
-        listing.rooms,
-    )
-
-
-def _normalized(value):
-    value = unicodedata.normalize("NFKD", value.casefold())
-    return re.sub(r"[^a-z0-9]+", " ", value).strip()
-
-
-def _is_guarded_possible_duplicate(first: Candidate, second: Candidate) -> bool:
-    assessment = compare_listings(first.listing, second.listing)
-    return (
-        assessment.match_type is MatchType.POSSIBLE
-        and assessment.score >= POSSIBLE_DUPLICATE_GUARD_SCORE
-    )
-
-
-def _possible_representative_key(candidate: Candidate):
-    return (
-        -candidate.opportunity.score,
-        -completeness_score(candidate.listing),
-        -candidate.last_seen.timestamp(),
-        candidate.database_id,
-        candidate.listing.source,
-        candidate.listing.source_listing_id,
-    )
-
-
 def _representative_listing_ids(session, records):
     if not inspect(session.get_bind()).has_table("property_cluster_members"):
         return {record.id for record in records}
@@ -387,3 +383,15 @@ def _representative_listing_ids(session, records):
         ]
         selected.add(select_representative(snapshots).database_id)
     return selected
+
+
+def _confirmed_cluster_sizes(session):
+    if not inspect(session.get_bind()).has_table("property_cluster_members"):
+        return {}
+    memberships = session.execute(
+        select(PropertyClusterMember.cluster_id, PropertyClusterMember.listing_id)
+    ).all()
+    counts = {}
+    for cluster_id, _ in memberships:
+        counts[cluster_id] = counts.get(cluster_id, 0) + 1
+    return {listing_id: counts[cluster_id] for cluster_id, listing_id in memberships}

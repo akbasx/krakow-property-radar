@@ -351,6 +351,72 @@ def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
     assert "• Built in 2020" not in message
 
 
+def test_formatter_adds_compact_buyer_fit_section(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        price_pln=760_000,
+        area_m2=67.67,
+        rooms=4,
+        city="Rząska",
+        district=None,
+        has_parking=True,
+        construction_year=2022,
+    )
+    opportunity = OpportunityScore(
+        50,
+        OpportunityTier.NORMAL,
+        ["Parking confirmed", "Built in 2022"],
+        ["Outside Kraków — value advantage not yet verified"],
+    )
+
+    message = TelegramMessageFormatter().format(
+        monitoring_result(
+            listing,
+            decision=FilterDecision.REVIEW,
+            reasons=[
+                "Listing is outside the preferred city; "
+                "the 15 km radius is not yet verified."
+            ],
+            opportunity=opportunity,
+        )
+    )
+
+    assert "Buyer fit:" in message
+    assert "Confidence:" in message
+    assert "Why:" in message
+    assert "Tradeoffs:" in message
+
+
+def test_formatter_shows_low_priority_buyer_fit_for_major_work(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        title="Dom stan surowy zamknięty",
+        city="Włosań",
+        district=None,
+        price_pln=890_000,
+        area_m2=196.0,
+        rooms=5,
+        has_parking=None,
+        construction_year=None,
+    )
+    opportunity = OpportunityScore(20, OpportunityTier.NORMAL, [], [])
+
+    message = TelegramMessageFormatter().format(
+        monitoring_result(
+            listing,
+            decision=FilterDecision.REVIEW,
+            reasons=["Parking is required but its availability is unknown."],
+            opportunity=opportunity,
+        )
+    )
+
+    assert "Buyer fit: LOW_PRIORITY" in message
+    assert "Major renovation/completion required" in message
+    assert "Parking information unknown" in message
+
+
 def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
     listing_factory: Callable[..., PropertyListing],
 ) -> None:

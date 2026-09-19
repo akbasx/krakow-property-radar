@@ -16,8 +16,8 @@ from app.recommendations.lock import delivery_lock
 from app.recommendations.service import RecommendationService, RecommendationSettings
 
 TABLE_HEADER = (
-    "Rank | Score | Category | Tier | Type | Location | Price | Area | Rooms | "
-    "Source | Title"
+    "Rank | Personal | Ranked | Confidence | Recommendation | Type | Location | "
+    "Price | Area | Rooms | Source | Title"
 )
 
 
@@ -30,14 +30,27 @@ def format_candidates(candidates) -> str:
         location = ", ".join(
             part for part in (listing.district, listing.city) if part
         )
+        assessment = candidate.buyer_assessment
+        assert assessment is not None
         lines.append(
-            f"{rank} | {candidate.opportunity.score} | {candidate.category} | "
-            f"{candidate.opportunity.tier} | {listing.property_type} | {location} | "
+            f"{rank} | {assessment.personal_score} | {assessment.ranking_score} | "
+            f"{assessment.confidence} | {assessment.recommendation_class} | "
+            f"{listing.property_type} | {location} | "
             f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
             f"{listing.rooms} | {listing.source} | {listing.title}"
         )
         if candidate.translated_title_tr:
             lines.append(f"  🇹🇷 {candidate.translated_title_tr}")
+        lines.append(
+            f"  Positives: {'; '.join(assessment.positives[:3]) or 'None recorded'}"
+        )
+        if assessment.cautions:
+            lines.append(f"  Cautions: {'; '.join(assessment.cautions[:3])}")
+        if candidate.confirmed_cluster_size > 1:
+            lines.append(
+                "  Duplicate context: representative of confirmed cluster "
+                f"({candidate.confirmed_cluster_size} source records)"
+            )
         lines.extend(_format_market_context(candidate.market_context))
     if not candidates:
         lines.append("No eligible unrecommended Top Picks in recently seen inventory.")
@@ -69,12 +82,12 @@ def _format_market_context(context) -> list[str]:
 def select_daily_balanced(service, *, apartments, houses, min_score=65):
     """Select independent apartment and house groups without cross-filling."""
 
-    apartment_candidates = service.candidates(
+    apartment_candidates = service.buyer_candidates(
         limit=apartments,
         min_score=min_score,
         property_type=PropertyType.APARTMENT,
     )
-    house_candidates = service.candidates(
+    house_candidates = service.buyer_candidates(
         limit=houses,
         min_score=min_score,
         property_type=PropertyType.HOUSE,
@@ -166,7 +179,7 @@ def main(argv=None):
             property_type = (
                 PropertyType(args.property_type) if args.property_type else None
             )
-            candidates = service.candidates(
+            candidates = service.buyer_candidates(
                 limit=args.limit,
                 min_score=args.min_score,
                 property_type=property_type,

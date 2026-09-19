@@ -4,6 +4,7 @@ from html import escape
 
 from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
+from app.scoring import RecommendationClass
 
 
 def format_recommendation(candidate, translated_title=None):
@@ -41,9 +42,12 @@ def format_recommendation(candidate, translated_title=None):
             f"Ranked #{candidate.inventory_rank} of {candidate.inventory_total} "
             "recently seen listings"
         )
+    assessment = candidate.buyer_assessment
+    if assessment is not None:
+        lines.extend(_personal_fit_lines(assessment))
     lines.extend(["", "Why it stands out"])
     lines.extend(f"• {escape(reason)}" for reason in score.reasons[:3])
-    cautions = list(score.cautions)
+    cautions = list(assessment.cautions if assessment is not None else score.cautions)
     if any("Outside Kraków" in caution for caution in cautions):
         cautions.insert(0, "Outside Kraków — distance/value verification required")
     if cautions:
@@ -56,6 +60,26 @@ def format_recommendation(candidate, translated_title=None):
         f"Source: {escape(listing.source.title())}",
     ])
     return "\n".join(lines)
+
+
+def _personal_fit_lines(assessment):
+    if assessment.recommendation_class is RecommendationClass.LOW_PRIORITY:
+        return []
+    match = {
+        RecommendationClass.STRONG_CANDIDATE: "Strong",
+        RecommendationClass.WORTH_REVIEWING: "Worth reviewing",
+    }[assessment.recommendation_class]
+    lines = [
+        "",
+        "🎯 Personal fit",
+        f"• Match: {match}",
+        f"• Confidence: {assessment.confidence.value.title()}",
+    ]
+    if assessment.positives:
+        lines.append(f"• Key positives: {escape('; '.join(assessment.positives[:2]))}")
+    if assessment.cautions:
+        lines.append(f"• Main tradeoffs: {escape('; '.join(assessment.cautions[:2]))}")
+    return lines
 
 
 def _market_context_lines(context):

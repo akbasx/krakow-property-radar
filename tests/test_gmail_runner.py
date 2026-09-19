@@ -399,7 +399,7 @@ def test_confirmed_duplicate_new_is_suppressed_but_possible_is_not(
     result = confirmed_summary.dry_run_results[0]
     assert result.event_type is ListingEventType.NEW
     assert result.confirmed_cluster_id is not None
-    assert result.telegram_action == "WOULD_SUPPRESS"
+    assert result.telegram_action == "WOULD_SUPPRESS_DUPLICATE"
 
     possible = listing_factory(
         source="nieruchomosci-online",
@@ -467,6 +467,253 @@ def test_repeated_dry_run_is_identical_and_does_not_call_notification_service(
 
     assert first == second
     assert _database_state(engine) == before
+
+
+@pytest.mark.parametrize(
+    ("classification", "listing_changes", "expected_sent"),
+    [
+        (
+            "strong",
+            {
+                "price_pln": 550_000,
+                "area_m2": 95.0,
+                "construction_year": 2022,
+                "condition": "modern",
+                "has_parking": True,
+                "has_garden": True,
+            },
+            True,
+        ),
+        (
+            "worth",
+            {
+                "price_pln": 850_000,
+                "construction_year": None,
+                "condition": None,
+                "has_parking": True,
+                "has_garden": False,
+            },
+            True,
+        ),
+        (
+            "low",
+            {
+                "price_pln": 895_000,
+                "area_m2": 61.0,
+                "district": None,
+                "construction_year": None,
+                "condition": None,
+                "has_parking": None,
+                "has_garden": None,
+            },
+            False,
+        ),
+    ],
+)
+def test_new_buyer_fit_controls_notification_intent(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    classification: str,
+    listing_changes: dict[str, Any],
+    expected_sent: bool,
+) -> None:
+    engine, listing_repository = repository
+    sender = FakeTelegramSender()
+    listing = listing_factory(
+        source_listing_id=f"new-{classification}", **listing_changes
+    )
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(listing)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(sender),
+        dry_run=False,
+    )
+
+    assert listing_repository.get_listing(listing.source, listing.source_listing_id)
+    # Initial observations establish the current price; a later change writes history.
+    assert _price_history_count(engine) == 0
+    assert len(sender.messages) == int(expected_sent)
+    assert len(_outbox_rows(engine)) == int(expected_sent)
+    assert summary.telegram_sent == int(expected_sent)
+    assert summary.telegram_skipped == int(not expected_sent)
+
+
+@pytest.mark.parametrize(
+    ("classification", "listing_changes", "expected_sent"),
+    [
+        (
+            "strong",
+            {
+                "price_pln": 550_000,
+                "area_m2": 95.0,
+                "construction_year": 2022,
+                "condition": "modern",
+                "has_parking": True,
+                "has_garden": True,
+            },
+            True,
+        ),
+        (
+            "worth",
+            {
+                "price_pln": 850_000,
+                "construction_year": None,
+                "condition": None,
+                "has_parking": True,
+                "has_garden": False,
+            },
+            True,
+        ),
+        (
+            "low",
+            {
+                "price_pln": 895_000,
+                "area_m2": 61.0,
+                "district": None,
+                "construction_year": None,
+                "condition": None,
+                "has_parking": None,
+                "has_garden": None,
+            },
+            False,
+        ),
+    ],
+)
+def test_price_drop_buyer_fit_controls_notification_intent(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+    classification: str,
+    listing_changes: dict[str, Any],
+    expected_sent: bool,
+) -> None:
+    engine, listing_repository = repository
+    current = listing_factory(
+        source_listing_id=f"drop-{classification}", **listing_changes
+    )
+    listing_repository.upsert_observation(
+        current.model_copy(update={"price_pln": current.price_pln + 25_000})
+    )
+    sender = FakeTelegramSender()
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(current)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(sender),
+        dry_run=False,
+    )
+
+    assert summary.event_counts[ListingEventType.PRICE_DROP] == 1
+    assert _price_history_count(engine) == 1
+    assert len(sender.messages) == int(expected_sent)
+    assert len(_outbox_rows(engine)) == int(expected_sent)
+    assert summary.telegram_sent == int(expected_sent)
+    assert summary.telegram_skipped == int(not expected_sent)
+
+
+def test_low_priority_dry_run_reports_explicit_suppression(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    _, listing_repository = repository
+    low_priority = listing_factory(
+        source_listing_id="dry-low-priority",
+        price_pln=895_000,
+        area_m2=61.0,
+        district=None,
+        construction_year=None,
+        condition=None,
+        has_parking=None,
+        has_garden=None,
+    )
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(low_priority)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        FailingNotificationService(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+
+    result = summary.dry_run_results[0]
+    assert result.telegram_action == "WOULD_SUPPRESS_LOW_PRIORITY"
+    assert "LOW_PRIORITY" in result.telegram_reason
+
+
+def test_low_priority_becoming_worth_on_price_drop_can_notify(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    low_priority = listing_factory(
+        source_listing_id="reclassified-on-drop",
+        price_pln=895_000,
+        area_m2=61.0,
+        district=None,
+        construction_year=None,
+        condition=None,
+        has_parking=None,
+        has_garden=None,
+    )
+    listing_repository.upsert_observation(low_priority)
+    improved = low_priority.model_copy(
+        update={"price_pln": 850_000, "has_parking": True, "has_garden": False}
+    )
+    sender = FakeTelegramSender()
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(improved)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(sender),
+        dry_run=False,
+    )
+
+    assert summary.event_counts[ListingEventType.PRICE_DROP] == 1
+    assert summary.telegram_sent == 1
+    assert len(sender.messages) == 1
+    assert _outbox_rows(engine) == [("DELIVERED", 1, ListingEventType.PRICE_DROP.value)]
+
+
+def test_feature_only_reclassification_remains_silent_as_unchanged(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    _, listing_repository = repository
+    low_priority = listing_factory(
+        source_listing_id="reclassified-without-event",
+        price_pln=895_000,
+        area_m2=61.0,
+        district=None,
+        construction_year=None,
+        condition=None,
+        has_parking=None,
+        has_garden=None,
+    )
+    listing_repository.upsert_observation(low_priority)
+    improved = low_priority.model_copy(
+        update={"has_parking": True, "has_garden": False}
+    )
+    sender = FakeTelegramSender()
+
+    summary = run_gmail_batch(
+        FakeBatchProvider([parsed_result(improved)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        TelegramNotificationService(sender),
+        dry_run=False,
+    )
+
+    assert summary.event_counts[ListingEventType.UNCHANGED] == 1
+    assert summary.telegram_sent == 0
+    assert sender.messages == []
 
 
 def test_default_query_contains_every_supported_sender() -> None:
@@ -728,3 +975,8 @@ def _outbox_rows(engine: Engine) -> list[tuple[str, int, str]]:
             NotificationOutboxRecord.attempts,
             NotificationOutboxRecord.event_type,
         ).order_by(NotificationOutboxRecord.id)).all())
+
+
+def _price_history_count(engine: Engine) -> int:
+    with sessionmaker(engine)() as session:
+        return session.scalar(select(func.count()).select_from(PriceHistoryRecord)) or 0

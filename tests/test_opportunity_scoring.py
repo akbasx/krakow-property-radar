@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from app.filters import FilterDecision, FilterResult
 from app.models.property_listing import PropertyListing
 from app.scoring import (
     DEFAULT_SHORTLIST_THRESHOLD,
+    BuyerAssessmentService,
     OpportunityScorer,
     OpportunityTier,
     tier_for_score,
@@ -137,3 +139,151 @@ def test_tier_thresholds(value: int, expected: OpportunityTier) -> None:
 
 def test_shortlist_threshold_is_65() -> None:
     assert DEFAULT_SHORTLIST_THRESHOLD == 65
+
+
+def test_verified_parking_outranks_unknown_through_confidence(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    assessor = BuyerAssessmentService()
+    known = listing_factory(has_parking=True, construction_year=2020)
+    unknown = known.model_copy(update={"has_parking": None})
+    known_result = assessor.assess(
+        known, FilterResult(FilterDecision.MATCH, known, []), score(scorer, known), None
+    )
+    unknown_result = assessor.assess(
+        unknown,
+        FilterResult(FilterDecision.REVIEW, unknown, []),
+        score(scorer, unknown),
+        None,
+    )
+
+    assert known_result.ranking_score > unknown_result.ranking_score
+    assert unknown_result.confidence.value == "LOW"
+
+
+def test_known_renovation_need_reduces_score_without_penalizing_unknown(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    from app.models.property_listing import PropertyCondition
+
+    unknown = listing_factory(condition=None)
+    needs_renovation = unknown.model_copy(
+        update={"condition": PropertyCondition.NEEDS_RENOVATION}
+    )
+
+    assert score(scorer, needs_renovation).score < score(scorer, unknown).score
+    assert "Major renovation required" in score(scorer, needs_renovation).cautions
+
+
+def test_missing_year_reduces_confidence_not_personal_fit(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    assessor = BuyerAssessmentService()
+    known = listing_factory(has_parking=True, construction_year=2020, condition=None)
+    missing = known.model_copy(update={"construction_year": None})
+    known_assessment = assessor.assess(
+        known, FilterResult(FilterDecision.MATCH, known, []), score(scorer, known), None
+    )
+    missing_assessment = assessor.assess(
+        missing,
+        FilterResult(FilterDecision.MATCH, missing, []),
+        score(scorer, missing),
+        None,
+    )
+
+    assert missing_assessment.personal_score < known_assessment.personal_score
+    assert "Construction year unknown" in missing_assessment.cautions
+    assert missing_assessment.confidence.value == "MEDIUM"
+
+
+def test_market_context_is_a_modest_tiebreaker_only(
+    listing_factory: Callable[..., PropertyListing]
+) -> None:
+    from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
+    from app.scoring import OpportunityScore, OpportunityTier
+
+    assessor = BuyerAssessmentService()
+    listing = listing_factory(has_parking=True, construction_year=2020, condition=None)
+    opportunity = OpportunityScore(60, OpportunityTier.NORMAL, [], [])
+    context = SimpleNamespace(
+        evidence_quality=EvidenceQuality.MEDIUM,
+        relative_label=RelativeLabel.LOWER_THAN_KNOWN_MEDIAN,
+    )
+    assessment = assessor.assess(
+        listing, FilterResult(FilterDecision.MATCH, listing, []), opportunity, context
+    )
+
+    assert assessment.value_adjustment == 4
+    without_context = assessor.assess(
+        listing, FilterResult(FilterDecision.MATCH, listing, []), opportunity, None
+    )
+    assert assessment.ranking_score == without_context.ranking_score + 4
+
+
+def test_cheap_low_confidence_fit_cannot_outrank_verified_strong_fit(
+    listing_factory: Callable[..., PropertyListing]
+) -> None:
+    from app.scoring import OpportunityScore, OpportunityTier
+
+    assessor = BuyerAssessmentService()
+    verified = listing_factory(has_parking=True, construction_year=2020, condition=None)
+    unknown = verified.model_copy(update={"has_parking": None})
+    verified_assessment = assessor.assess(
+        verified,
+        FilterResult(FilterDecision.MATCH, verified, []),
+        OpportunityScore(68, OpportunityTier.WORTH_REVIEWING, [], []),
+        None,
+    )
+    unknown_assessment = assessor.assess(
+        unknown,
+        FilterResult(FilterDecision.REVIEW, unknown, []),
+        OpportunityScore(70, OpportunityTier.WORTH_REVIEWING, [], []),
+        None,
+    )
+
+    assert verified_assessment.ranking_score > unknown_assessment.ranking_score
+
+
+def test_major_work_condition_remains_low_priority_despite_large_area(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    assessor = BuyerAssessmentService()
+    listing = listing_factory(
+        title="Dom stan surowy zamknięty",
+        city="Włosań",
+        district=None,
+        price_pln=890_000,
+        area_m2=196.0,
+        rooms=5,
+        has_parking=None,
+        construction_year=None,
+        condition=None,
+    )
+    filtered = FilterResult(FilterDecision.REVIEW, listing, [])
+    assessment = assessor.assess(listing, filtered, score(scorer, listing), None)
+
+    assert assessment.detected_condition.value == "needs_renovation"
+    assert assessment.recommendation_class.value == "LOW_PRIORITY"
+    assert "Major renovation/completion required" in assessment.cautions
+
+
+def test_outside_city_is_tradeoff_not_automatic_strong_candidate_block(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    assessor = BuyerAssessmentService()
+    listing = listing_factory(
+        city="Rząska",
+        district=None,
+        price_pln=760_000,
+        area_m2=67.67,
+        rooms=4,
+        has_parking=True,
+        construction_year=2022,
+        condition=None,
+    )
+    filtered = FilterResult(FilterDecision.REVIEW, listing, [])
+    assessment = assessor.assess(listing, filtered, score(scorer, listing), None)
+
+    assert assessment.ranking_score >= 75
+    assert assessment.recommendation_class.value == "STRONG_CANDIDATE"
+    assert "Outside Kraków" in assessment.cautions

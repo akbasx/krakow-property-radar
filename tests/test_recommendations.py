@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.database.models import RecommendationRecord
-from app.models.property_listing import PropertyType
+from app.models.property_listing import PropertyCondition, PropertyType
 from app.monitoring.backfill import backfill
 from app.monitoring.top_picks import select_daily_balanced
 from app.recommendations.formatter import format_recommendation
@@ -61,10 +61,11 @@ def test_ranking_recency_rejection_and_limit(components):
             observed_at=now - timedelta(days=age),
         )
     candidates = service.candidates(now=now)
-    assert [c.listing.source_listing_id for c in candidates] == ["best", "normal"]
+    assert [c.listing.source_listing_id for c in candidates] == ["best", "tie", "normal"]
     assert len(service.candidates(limit=1, now=now)) == 1
     assert candidates[0].category is RecommendationCategory.ABSOLUTE
-    assert candidates[1].category is RecommendationCategory.BEST_AVAILABLE
+    assert candidates[1].category is RecommendationCategory.ABSOLUTE
+    assert candidates[2].category is RecommendationCategory.BEST_AVAILABLE
 
 
 def test_absolute_then_best_available_fill_and_floor(components):
@@ -107,6 +108,65 @@ def test_absolute_then_best_available_fill_and_floor(components):
     assert DEFAULT_SHORTLIST_THRESHOLD == 65
 
 
+def test_buyer_top_picks_return_fewer_than_quota_when_rest_are_low_priority(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    for identity, changes in (
+        ("worth", {}),
+        ("low", {"condition": PropertyCondition.NEEDS_RENOVATION}),
+    ):
+        repository.upsert_observation(
+            listing(
+                source_listing_id=identity,
+                has_parking=True,
+                construction_year=2020,
+                price_pln=890_000 if identity == "low" else 550_000,
+                area_m2=61 if identity == "low" else 110,
+                city="Włosań" if identity == "low" else "Kraków",
+                has_terrace=False if identity == "low" else True,
+                **changes,
+            ),
+            observed_at=now,
+        )
+    scores = {"worth": 60, "low": 42}
+    service.scorer = SimpleNamespace(
+        score=lambda value, filtered: OpportunityScore(
+            scores[value.source_listing_id],
+            tier_for_score(scores[value.source_listing_id]),
+            ["Verified profile evidence"],
+            [],
+        )
+    )
+
+    candidates = service.buyer_candidates(limit=5, now=now)
+
+    assert [candidate.listing.source_listing_id for candidate in candidates] == ["worth"]
+    assert candidates[0].buyer_assessment.recommendation_class.value == "STRONG_CANDIDATE"
+
+
+def test_buyer_ranking_report_includes_low_priority_candidates(components):
+    repository, service = components
+    now = datetime.now(UTC)
+    repository.upsert_observation(
+        listing(
+            source_listing_id="low",
+            title="Domek do adaptacji",
+            city="Janowice",
+            district=None,
+            price_pln=520_000,
+            area_m2=100.0,
+            rooms=2,
+            has_parking=None,
+            construction_year=None,
+        ),
+        observed_at=now,
+    )
+
+    candidates = service.buyer_ranking_candidates(limit=5, now=now)
+
+    assert candidates[0].buyer_assessment.recommendation_class.value == "LOW_PRIORITY"
+
+
 def test_best_available_delivery_is_deduplicated_and_formatted(components):
     repository, service = components
     now = datetime.now(UTC)
@@ -125,7 +185,7 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     text = format_recommendation(candidate)
     assert "Best available candidate" in text
     assert "Highly recommended" not in text
-    assert "Worth reviewing" not in text
+    assert "Personal fit" in text
     assert "Ranked #1 of 1 recently seen listings" in text
     assert f'href="{value.url}"' in text
     assert "Market context" in text
@@ -138,7 +198,33 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
         assert session.scalar(select(func.count()).select_from(RecommendationRecord)) == 1
 
 
-def test_near_duplicate_suppression_does_not_merge_inventory(components):
+def test_recommendation_message_has_compact_buyer_explanation(components):
+    repository, service = components
+    value = listing(
+        source_listing_id="buyer-message",
+        has_parking=True,
+        construction_year=2020,
+    )
+    repository.upsert_observation(value)
+    service.scorer = SimpleNamespace(
+        score=lambda listing, filtered: OpportunityScore(
+            70,
+            OpportunityTier.WORTH_REVIEWING,
+            ["Parking confirmed", "Preferred Kraków area"],
+            [],
+        )
+    )
+
+    candidate = service.buyer_candidates()[0]
+    text = format_recommendation(candidate)
+
+    assert "Personal fit" in text
+    assert "Match: Strong" in text
+    assert "Confidence:" in text
+    assert "Key positives:" in text
+
+
+def test_possible_duplicates_remain_separate_inventory_candidates(components):
     repository, service = components
     now = datetime.now(UTC)
     for identity, title in (("first", "First title"), ("second", "Second title")):
@@ -155,11 +241,14 @@ def test_near_duplicate_suppression_does_not_merge_inventory(components):
     candidates = service.candidates(now=now)
 
     assert len(repository.list_listings()) == 2
-    assert len(candidates) == 1
-    assert candidates[0].listing.source_listing_id == "first"
+    assert len(candidates) == 2
+    assert [candidate.listing.source_listing_id for candidate in candidates] == [
+        "first",
+        "second",
+    ]
 
 
-def test_possible_duplicate_guard_keeps_richer_pick_and_fills_next_slot(components):
+def test_possible_duplicate_guard_suppresses_only_presentation_candidate(components):
     repository, service = components
     now = datetime.now(UTC)
     shared = {
@@ -208,12 +297,15 @@ def test_possible_duplicate_guard_keeps_richer_pick_and_fills_next_slot(componen
         )
     )
 
-    candidates = service.candidates(limit=2, now=now)
+    candidates = service.candidates(limit=3, now=now)
 
     identities = [item.listing.source_listing_id for item in candidates]
-    assert "possible-b" in identities
-    assert "possible-a" not in identities
+    assert len({"possible-a", "possible-b"} & set(identities)) == 1
     assert "distinct" in identities
+    possible_candidate = next(
+        item for item in candidates if item.listing.source_listing_id.startswith("possible")
+    )
+    assert possible_candidate.possible_duplicate_ids
 
 
 def test_same_price_unrelated_locations_are_not_near_duplicates(components):
@@ -268,7 +360,7 @@ def test_daily_balanced_caps_groups_without_cross_filling():
     calls = []
 
     class Service:
-        def candidates(self, *, limit, min_score, property_type):
+        def buyer_candidates(self, *, limit, min_score, property_type):
             calls.append((limit, min_score, property_type))
             available = 1 if property_type is PropertyType.APARTMENT else 8
             return [f"{property_type.value}-{index}" for index in range(min(limit, available))]
@@ -288,7 +380,7 @@ def test_daily_balanced_caps_groups_without_cross_filling():
 
 def test_daily_balanced_selects_at_most_six():
     class Service:
-        def candidates(self, *, limit, min_score, property_type):
+        def buyer_candidates(self, *, limit, min_score, property_type):
             return [f"{property_type.value}-{index}" for index in range(limit)]
 
     apartments, houses = select_daily_balanced(
@@ -301,7 +393,7 @@ def test_daily_balanced_selects_at_most_six():
 
 
 @pytest.mark.parametrize("property_type", list(PropertyType))
-def test_near_duplicate_suppression_is_independent_per_type(
+def test_possible_duplicates_remain_separate_per_type(
     components, property_type
 ):
     repository, service = components
@@ -319,7 +411,7 @@ def test_near_duplicate_suppression_is_independent_per_type(
 
     candidates = service.candidates(property_type=property_type, now=now)
 
-    assert len(candidates) == 1
+    assert len(candidates) == 2
     assert len(repository.list_listings()) == 2
 
 
@@ -566,7 +658,7 @@ def test_preview_cli_is_read_only(components, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(top_picks, "create_database_engine",
                         lambda *args: repository.session_factory.kw["bind"])
     assert top_picks.main(["--limit", "1"]) == 0
-    assert "Rank | Score | Category" in capsys.readouterr().out
+    assert "Rank | Personal | Ranked | Confidence" in capsys.readouterr().out
     assert len(service.candidates()) == 1
 
 
