@@ -1,0 +1,82 @@
+"""Import user-saved portal search-result HTML without network access."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from sqlalchemy.orm import sessionmaker
+
+from app.config_loader import load_search_profile
+from app.database import ListingRepository, create_database_engine, initialize_database
+from app.filters import FilterDecision, HardFilterEngine
+from app.inventory.backfill import (
+    KNOWN_SOURCES,
+    parse_all_manual_backfill,
+    parse_manual_backfill,
+)
+from app.inventory.service import InventoryService
+from app.recommendations.lock import delivery_lock
+
+DEFAULT_ROOT = Path("data/manual_inventory")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--source", choices=KNOWN_SOURCES)
+    inputs.add_argument("--all", action="store_true")
+    parser.add_argument("--path", type=Path, help="Source directory/file, or --all root directory")
+    parser.add_argument(
+        "--preview", action="store_true", help="Parse local files without database writes"
+    )
+    args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    if args.all:
+        parsed = parse_all_manual_backfill(args.path or DEFAULT_ROOT)
+    else:
+        parsed = parse_manual_backfill(args.source, args.path or DEFAULT_ROOT / args.source)
+    if args.preview:
+        _print_summary(parsed, None)
+        return 0
+    try:
+        with delivery_lock():
+            engine = create_database_engine()
+            try:
+                initialize_database(engine)
+                repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
+                summary = InventoryService(
+                    repository, HardFilterEngine(load_search_profile("config/search_profile.yaml"))
+                ).import_seeds(parsed.seeds)
+            finally:
+                engine.dispose()
+    except OSError:
+        print("Another run is already active; retry local inventory backfill after it completes.")
+        return 1
+    _print_summary(parsed, summary)
+    return 0
+
+
+def _print_summary(parsed, summary) -> None:
+    print(f"HTML files processed: {parsed.files_processed}")
+    print(f"Files skipped after read/parse failure: {parsed.files_failed}")
+    print(f"Imported cards: {parsed.cards_found}")
+    print(f"Valid listings: {len(parsed.seeds)}")
+    print(f"Duplicate cards/files skipped: {parsed.duplicates}")
+    print(f"Malformed/incomplete cards skipped: {parsed.card_failures}")
+    if parsed.unsupported_sources:
+        print("Unsupported local HTML sources: " + ", ".join(parsed.unsupported_sources))
+    if summary is None:
+        print(
+            "Preview only: no database rows, events, outbox intents, or Telegram messages created."
+        )
+        return
+    print(f"New inventory records: {summary.created}")
+    print(f"Existing records: {summary.updated}")
+    print(f"Rejected: {summary.filter_counts[FilterDecision.REJECT]}")
+    print(f"Strong candidates: {summary.highly_recommended}")
+    print(f"Worth reviewing: {summary.worth_reviewing}")
+    print(f"Low priority: {summary.low_priority}")
+    print(f"Possible duplicates: {summary.possible_duplicates}")
+    print("Telegram: suppressed for manual inventory backfill.")

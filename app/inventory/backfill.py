@@ -1,0 +1,143 @@
+"""Local-file-only manual inventory backfill orchestration.
+
+Access/compliance: this module only reads HTML files the user saved locally. It
+does not make HTTP requests, follow links, or automate portal browsing.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.inventory.models import InventorySeed
+from app.inventory.otodom_html import OtodomHtmlSnapshotParser
+
+SUPPORTED_SOURCES = ("otodom",)
+KNOWN_SOURCES = ("otodom", "nieruchomosci_online", "morizon", "olx", "domiporta")
+HTML_SUFFIXES = {".htm", ".html"}
+
+
+@dataclass(frozen=True, slots=True)
+class ManualBackfillParseSummary:
+    files_processed: int
+    files_failed: int
+    cards_found: int
+    duplicates: int
+    card_failures: int
+    seeds: list[InventorySeed]
+    unsupported_sources: tuple[str, ...]
+
+
+def parse_manual_backfill(
+    source: str,
+    path: Path,
+    *,
+    observed_at: datetime | None = None,
+) -> ManualBackfillParseSummary:
+    """Parse explicit local HTML files for one supported source.
+
+    A malformed/unreadable file is counted and skipped, allowing the rest of a
+    manually supplied directory to be imported safely.
+    """
+
+    source = source.casefold()
+    if source not in KNOWN_SOURCES:
+        raise ValueError(f"Unknown local inventory source: {source}")
+    if source not in SUPPORTED_SOURCES:
+        return ManualBackfillParseSummary(0, 0, 0, 0, 0, [], (source,))
+    paths = _html_paths(path)
+    parser = OtodomHtmlSnapshotParser()
+    timestamp = observed_at or datetime.now(UTC)
+    cards_found = duplicates = card_failures = files_failed = 0
+    unique: dict[tuple[str, str], InventorySeed] = {}
+    for input_path in paths:
+        try:
+            result = parser.parse_file(input_path, observed_at=timestamp)
+        except Exception:  # One manually saved broken page must not stop the batch.
+            files_failed += 1
+            continue
+        cards_found += result.cards_found
+        duplicates += result.duplicates
+        card_failures += result.failures
+        for seed in result.seeds:
+            identity = (seed.listing.source, seed.listing.source_listing_id)
+            if identity in unique:
+                duplicates += 1
+                continue
+            unique[identity] = seed
+    return ManualBackfillParseSummary(
+        len(paths),
+        files_failed,
+        cards_found,
+        duplicates,
+        card_failures,
+        list(unique.values()),
+        (),
+    )
+
+
+def parse_all_manual_backfill(
+    root: Path,
+    *,
+    observed_at: datetime | None = None,
+) -> ManualBackfillParseSummary:
+    """Read each known source directory, never discovering files elsewhere."""
+
+    summaries = [
+        parse_manual_backfill(source, root / source, observed_at=observed_at)
+        for source in KNOWN_SOURCES
+        if (root / source).is_dir()
+    ]
+    return _combine(summaries)
+
+
+def _html_paths(path: Path) -> list[Path]:
+    if path.is_file():
+        return [path] if path.suffix.casefold() in HTML_SUFFIXES else []
+    if not path.is_dir():
+        return []
+    return sorted(
+        item
+        for item in path.iterdir()
+        if item.is_file() and item.suffix.casefold() in HTML_SUFFIXES
+    )
+
+
+def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillParseSummary:
+    files_processed = files_failed = cards_found = duplicates = card_failures = 0
+    unsupported: list[str] = []
+    unique: dict[tuple[str, str], InventorySeed] = {}
+    for summary in summaries:
+        files_processed += summary.files_processed
+        files_failed += summary.files_failed
+        cards_found += summary.cards_found
+        duplicates += summary.duplicates
+        card_failures += summary.card_failures
+        unsupported.extend(summary.unsupported_sources)
+        for seed in summary.seeds:
+            identity = (seed.listing.source, seed.listing.source_listing_id)
+            if identity in unique:
+                duplicates += 1
+            else:
+                unique[identity] = seed
+    return ManualBackfillParseSummary(
+        files_processed,
+        files_failed,
+        cards_found,
+        duplicates,
+        card_failures,
+        list(unique.values()),
+        tuple(unsupported),
+    )
+
+
+def main(argv=None) -> int:
+    """Expose the explicit ``python -m app.inventory.backfill`` command."""
+
+    from app.inventory.backfill_cli import main as cli_main
+
+    return cli_main(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

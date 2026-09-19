@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.database.repository import ListingRepository
+from app.deduplication import ClusterService, ListingSnapshot, find_possible_duplicates
 from app.filters import FilterDecision, HardFilterEngine
 from app.inventory.models import InventorySeed
 from app.scoring import OpportunityScorer, OpportunityTier
@@ -21,6 +22,8 @@ class InventoryImportSummary:
     shortlisted: int
     highly_recommended: int
     worth_reviewing: int
+    low_priority: int
+    possible_duplicates: int
 
 
 class InventoryService:
@@ -37,7 +40,7 @@ class InventoryService:
         """Persist accepted snapshots without events, Telegram, or translation."""
 
         counts: Counter[FilterDecision] = Counter()
-        created = updated = shortlisted = highly = worth = 0
+        created = updated = shortlisted = highly = worth = low = 0
         now = datetime.now(UTC)
         for seed in seeds:
             if seed.effective_first_seen_at > seed.last_seen_at:
@@ -69,12 +72,23 @@ class InventoryService:
                 opportunity,
                 scored_at=now,
             )
+            # Match normal ingestion's conservative, source-record-preserving
+            # cluster assignment. POSSIBLE matches remain review-only.
+            ClusterService(self.repository.session_factory).assign_listing(
+                seed.listing.source, seed.listing.source_listing_id
+            )
             if opportunity.shortlisted:
                 shortlisted += 1
             if opportunity.tier is OpportunityTier.HIGHLY_RECOMMENDED:
                 highly += 1
             elif opportunity.tier is OpportunityTier.WORTH_REVIEWING:
                 worth += 1
+            else:
+                low += 1
+        snapshots = [
+            ListingSnapshot(index, seed.listing, seed.last_seen_at)
+            for index, seed in enumerate(seeds, start=1)
+        ]
         return InventoryImportSummary(
             rows=len(seeds),
             created=created,
@@ -83,4 +97,6 @@ class InventoryService:
             shortlisted=shortlisted,
             highly_recommended=highly,
             worth_reviewing=worth,
+            low_priority=low,
+            possible_duplicates=len(find_possible_duplicates(snapshots)),
         )
