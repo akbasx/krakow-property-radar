@@ -45,7 +45,22 @@ class TelegramMessageFormatter:
         else:
             raise ValueError(f"Unsupported notification event: {event.event_type.value}")
 
-        listing = event.current_listing
+        return self._format_sections(result, heading, price_section)
+
+    def format_current_listing(self, result: MonitoringResult, *, heading: str) -> str:
+        """Render current listing facts without inventing a notification event."""
+
+        listing = result.listing
+        return self._format_sections(
+            result,
+            heading,
+            f"💰 {listing.price_pln:,} PLN",
+        )
+
+    def _format_sections(
+        self, result: MonitoringResult, heading: str, price_section: str
+    ) -> str:
+        listing = result.listing
         sections = [
             heading,
             f"📍 {escape(self._location(listing))}\n{self._title_section(result)}",

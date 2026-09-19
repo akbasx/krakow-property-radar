@@ -5,15 +5,26 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html import escape
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
 
 from app.analytics import (
     BenchmarkEngine,
     InventoryObservation,
     ListingMarketContextService,
+)
+from app.database import ListingRepository, create_database_engine, initialize_database
+from app.database.models import (
+    BuyerPropertyFollowup,
+    ListingRecord,
+    NotificationOutboxRecord,
+    PriceHistoryRecord,
+    PropertyCluster,
 )
 from app.events import ListingEventType, detect_listing_event
 from app.filters import FilterDecision, FilterResult
@@ -30,6 +41,7 @@ from app.telegram import (
     TelegramNotificationService,
     TelegramSettings,
 )
+from app.telegram import preview as telegram_preview
 from app.telegram.preview import main as preview_main
 
 
@@ -644,3 +656,97 @@ def test_preview_needs_no_credentials_or_network(
     assert "🏠 NEW • MATCH" in output
     assert "=== PRICE DROP ALERT PREVIEW ===" in output
     assert "📉 PRICE DROP • MATCH" in output
+
+
+def test_persisted_preview_default_sends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database_path, _ = _preview_database(tmp_path, listing_factory())
+    monkeypatch.setattr(telegram_preview, "_DATABASE_PATH", database_path)
+
+    def fail_client(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Preview attempted to send Telegram")
+
+    monkeypatch.setattr(telegram_preview, "TelegramClient", fail_client)
+
+    preview_main(["--persisted"])
+
+    output = capsys.readouterr().out
+    assert "=== PERSISTED LISTING 1 ===" in output
+    assert "[TEST MESSAGE]" not in output
+
+
+def test_send_test_requires_listing_id() -> None:
+    with pytest.raises(SystemExit):
+        preview_main(["--persisted", "--send-test"])
+
+
+def test_send_test_sends_one_persisted_message_with_controls_without_db_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database_path, factory = _preview_database(tmp_path, listing_factory())
+    listing_id = _only_listing_id(factory)
+    before = _preview_table_counts(factory)
+    sent: list[tuple[str, dict[str, object] | None]] = []
+
+    class FakeTelegramClient:
+        def __init__(self, settings: TelegramSettings) -> None:
+            assert settings.bot_token == "fake-token"
+
+        def send_message(
+            self, text: str, *, reply_markup: dict[str, object] | None = None
+        ) -> None:
+            sent.append((text, reply_markup))
+
+    monkeypatch.setattr(telegram_preview, "_DATABASE_PATH", database_path)
+    monkeypatch.setattr(telegram_preview, "TelegramClient", FakeTelegramClient)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+
+    preview_main(["--persisted", "--listing-id", str(listing_id), "--send-test"])
+
+    assert len(sent) == 1
+    message, reply_markup = sent[0]
+    assert message.startswith("[TEST MESSAGE]\n\n")
+    assert "NEW" not in message.splitlines()[0]
+    assert "PRICE DROP" not in message
+    assert reply_markup is not None
+    assert f"fu:{listing_id}:" in str(reply_markup)
+    assert _preview_table_counts(factory) == before
+    assert f"Sent Telegram test message for listing ID {listing_id}." in capsys.readouterr().out
+
+
+def _preview_database(
+    tmp_path: Path, listing: PropertyListing
+) -> tuple[Path, sessionmaker]:
+    database_path = tmp_path / "preview.db"
+    engine = create_database_engine(f"sqlite:///{database_path}")
+    initialize_database(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    ListingRepository(factory).upsert_observation(listing)
+    engine.dispose()
+    return database_path, factory
+
+
+def _only_listing_id(factory: sessionmaker) -> int:
+    with factory() as session:
+        listing_id = session.scalar(select(ListingRecord.id))
+    assert listing_id is not None
+    return listing_id
+
+
+def _preview_table_counts(factory: sessionmaker) -> tuple[int, int, int, int, int]:
+    with factory() as session:
+        return (
+            session.scalar(select(func.count()).select_from(ListingRecord)),
+            session.scalar(select(func.count()).select_from(PriceHistoryRecord)),
+            session.scalar(select(func.count()).select_from(NotificationOutboxRecord)),
+            session.scalar(select(func.count()).select_from(BuyerPropertyFollowup)),
+            session.scalar(select(func.count()).select_from(PropertyCluster)),
+        )
