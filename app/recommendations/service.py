@@ -22,6 +22,7 @@ from app.deduplication import (
     select_representative,
 )
 from app.filters import FilterDecision, HardFilterEngine
+from app.manual_enrichment import effective_listing
 from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import (
     DEFAULT_SHORTLIST_THRESHOLD,
@@ -137,7 +138,7 @@ class RecommendationService:
                 last_seen = ensure_utc(record.last_seen_at)
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
-                listing = record_to_listing(record)
+                listing = effective_listing(session, record, record_to_listing(record))
                 if property_type is not None and listing.property_type is not property_type:
                     continue
                 filtered = self.filter.evaluate(listing)

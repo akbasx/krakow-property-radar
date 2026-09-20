@@ -51,6 +51,7 @@ def test_database_initialization_creates_required_tables(
         "buyer_property_notes",
         "listing_identity_aliases",
         "listings",
+        "manual_listing_enrichments",
         "notification_outbox",
         "price_history",
         "property_cluster_members",

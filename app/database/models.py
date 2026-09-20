@@ -201,6 +201,31 @@ class BuyerPropertyNote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class ManualListingEnrichment(Base):
+    """Buyer-verified facts, kept separate from portal-imported listing facts."""
+
+    __tablename__ = "manual_listing_enrichments"
+    __table_args__ = (UniqueConstraint("listing_id", name="uq_manual_enrichment_listing"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    parking_status: Mapped[str | None] = mapped_column(String(30))
+    address: Mapped[str | None] = mapped_column(String(255))
+    construction_year: Mapped[int | None] = mapped_column(Integer)
+    condition: Mapped[str | None] = mapped_column(String(30))
+    floor: Mapped[int | None] = mapped_column(Integer)
+    elevator: Mapped[bool | None] = mapped_column(Boolean)
+    balcony: Mapped[bool | None] = mapped_column(Boolean)
+    terrace: Mapped[bool | None] = mapped_column(Boolean)
+    garden: Mapped[bool | None] = mapped_column(Boolean)
+    garden_legal_status: Mapped[str | None] = mapped_column(String(30))
+    notes: Mapped[str | None] = mapped_column(Text)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class BuyerViewingEvaluation(Base):
     """Buyer-owned, structured impressions from an in-person viewing.
 

@@ -1,5 +1,6 @@
 """Buyer shortlist and comparison presentation stays read-only and factual."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from app.models.property_listing import PropertyCondition, PropertyType
@@ -115,6 +116,33 @@ def test_malformed_street_containing_title_is_not_presented_as_verified():
 
     assert follow_up_readiness(item) == "NEEDS_INFO"
     assert any("street/address" in question for question in follow_up_questions(item))
+
+
+def test_developer_standard_shortlist_tradeoff_and_manual_address_are_explicit():
+    item = candidate(1, condition=PropertyCondition.DEVELOPER_STANDARD)
+    item.listing.street = "Leona Petrażyckiego, Olszyny, Dębniki, Kraków"
+    item.buyer_assessment = replace(
+        item.buyer_assessment,
+        detected_condition=PropertyCondition.DEVELOPER_STANDARD,
+        cautions=("Developer standard — interior finishing required",),
+    )
+
+    text = format_buyer_shortlist(select_buyer_shortlist([item], limit=1))
+
+    assert "Developer standard — interior finishing required" in text
+    assert "Condition unknown" not in text
+    assert "Leona Petrażyckiego, Olszyny, Dębniki, Kraków, Dębniki, Kraków" not in text
+
+
+def test_known_garden_legal_status_suppresses_only_that_question():
+    item = candidate(1)
+    item.listing.has_garden = True
+    item.listing.garden_legal_status = "exclusive_use"
+
+    assert not any("garden" in question for question in follow_up_questions(item))
+
+    item.listing.garden_legal_status = "unknown"
+    assert any("garden" in question for question in follow_up_questions(item))
 
 
 def test_comparison_is_factual_handles_three_candidates_and_declares_no_winner():

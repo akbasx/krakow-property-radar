@@ -35,6 +35,7 @@ class PropertyCondition(StrEnum):
     MODERN = "modern"
     FULLY_RENOVATED = "fully_renovated"
     NEEDS_RENOVATION = "needs_renovation"
+    DEVELOPER_STANDARD = "developer_standard"
     UNKNOWN = "unknown"
 
 
@@ -80,6 +81,7 @@ class PropertyListing(BaseModel):
     parking_description: str | None = None
     has_garden: bool | None = None
     garden_area_m2: float | None = Field(default=None, gt=0, strict=True)
+    garden_legal_status: str | None = None
     has_balcony: bool | None = None
     has_terrace: bool | None = None
 

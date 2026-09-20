@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
-from app.database.models import ListingRecord, PropertyClusterMember
+from app.database.models import ListingRecord, ManualListingEnrichment, PropertyClusterMember
 from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.recommendations.service import RecommendationService, RecommendationSettings
 from app.scoring import RecommendationClass
@@ -45,7 +45,7 @@ class EnrichmentEntry:
     display_url: str | None
 
 
-def critical_missing(listing) -> tuple[str, ...]:
+def critical_missing(listing, manual=None) -> tuple[str, ...]:
     """Return only facts not explicitly present in the persisted listing."""
 
     missing = []
@@ -61,6 +61,7 @@ def critical_missing(listing) -> tuple[str, ...]:
         value or "" for value in (listing.title, listing.description, listing.url)
     ).casefold()
     garden_relevant = listing.has_garden is True or "ogród" in text or "ogrod" in text
+    garden_relevant = garden_relevant or (manual is not None and manual.garden is True)
     if listing.property_type.value == "apartment":
         if listing.floor is None:
             missing.append("floor")
@@ -68,7 +69,9 @@ def critical_missing(listing) -> tuple[str, ...]:
         missing.append("elevator")
         if listing.has_balcony is None and listing.has_terrace is None:
             missing.append("balcony / terrace")
-    if garden_relevant:
+    garden = listing.has_garden if manual is None or manual.garden is None else manual.garden
+    legal_status = None if manual is None else manual.garden_legal_status
+    if garden_relevant and garden is not False and legal_status in {None, "unknown"}:
         missing.append("garden legal status")
     if not listing.url:
         missing.append("source URL")
@@ -95,13 +98,26 @@ def build_queue(repository, *, limit: int = 15) -> list[EnrichmentEntry]:
         state = followups.get(candidate.database_id)
         if state.status is FollowupStatus.REJECTED:
             continue
-        missing = critical_missing(candidate.listing)
+        manual = _manual_for_candidate(repository, candidate)
+        missing = critical_missing(candidate.listing, manual)
         if not missing:
             continue
         display_url = select_display_url(_persisted_urls(repository, candidate))
         entries.append(EnrichmentEntry(candidate, state, missing, display_url))
     entries.sort(key=_queue_key)
     return entries[:limit]
+
+
+def _manual_for_candidate(repository, candidate):
+    with repository.session_factory() as session:
+        record = session.get(ListingRecord, candidate.database_id)
+        if record is None:
+            return None
+        return session.scalar(
+            select(ManualListingEnrichment).where(
+                ManualListingEnrichment.listing_id == record.id
+            )
+        )
 
 
 def _persisted_urls(repository, candidate) -> list[tuple[str, str]]:

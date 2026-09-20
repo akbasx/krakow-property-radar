@@ -199,6 +199,8 @@ class BuyerAssessmentService:
         elif condition is PropertyCondition.NEEDS_RENOVATION:
             points -= 30
             cautions.append("Major renovation/completion required")
+        elif condition is PropertyCondition.DEVELOPER_STANDARD:
+            cautions.append("Developer standard — interior finishing required")
         else:
             cautions.append("Condition unknown")
 

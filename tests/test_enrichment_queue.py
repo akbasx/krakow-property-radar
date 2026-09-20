@@ -68,6 +68,25 @@ def test_apartment_without_garden_evidence_does_not_request_garden_status() -> N
     assert "garden legal status" not in critical_missing(listing())
 
 
+def manual(**changes):
+    values = {"garden": None, "garden_legal_status": None}
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+def test_manual_garden_legal_status_is_effective_for_checklist() -> None:
+    for status in ("exclusive_use", "shared", "unclear"):
+        assert "garden legal status" not in critical_missing(
+            listing(has_garden=None, title=""), manual(garden=True, garden_legal_status=status)
+        )
+    assert "garden legal status" in critical_missing(
+        listing(has_garden=None), manual(garden=True, garden_legal_status="unknown")
+    )
+    assert "garden legal status" not in critical_missing(
+        listing(has_garden=True), manual(garden=False, garden_legal_status=None)
+    )
+
+
 def test_display_url_prefers_direct_otodom_over_click_tracker() -> None:
     assert select_display_url(
         [

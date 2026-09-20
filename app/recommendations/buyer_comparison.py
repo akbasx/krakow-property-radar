@@ -104,7 +104,9 @@ def follow_up_questions(candidate) -> tuple[str, ...]:
         and (listing.total_floors is None or listing.total_floors >= 5)
     ):
         questions.append("Is there an elevator?")
-    if listing.has_garden is True:
+    if listing.has_garden is True and getattr(
+        listing, "garden_legal_status", None
+    ) in {None, "unknown"}:
         questions.append("Is the garden for exclusive use, and what is its legal status?")
     if listing.has_terrace is True:
         questions.append("Is the terrace legally part of the unit?")
@@ -300,6 +302,12 @@ def _compare_field(label: str, left_candidate, right_candidate, left: str, right
 
 def _location(listing) -> str:
     street = listing.street if _has_trustworthy_street(listing) else None
+    if street:
+        normalized = street.casefold()
+        district = (listing.district or listing.neighbourhood or "").casefold()
+        city = (listing.city or "").casefold()
+        if district and city and district in normalized and city in normalized:
+            return street
     parts = [street, listing.district or listing.neighbourhood, listing.city]
     return ", ".join(part for part in parts if part) or "unknown"
 
