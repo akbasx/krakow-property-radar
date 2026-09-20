@@ -134,6 +134,15 @@ def test_extensionless_otodom_url_provides_canonical_id() -> None:
     assert listing.source_listing_id == "IDabc123"
 
 
+def test_explicit_source_id_wins_over_url_and_content_fallback() -> None:
+    html = page(card("IDstable")).replace("-IDstable.html", "-IDfromurl.html")
+
+    seed = OtodomHtmlSnapshotParser().parse_html(html, observed_at=OBSERVED_AT).seeds[0]
+
+    assert seed.listing.source_listing_id == "IDstable"
+    assert seed.alternate_source_listing_ids[0].startswith("fallback-")
+
+
 def test_adjacent_cards_keep_title_address_and_url_together() -> None:
     result = OtodomHtmlSnapshotParser().parse_html(
         page(
@@ -213,7 +222,7 @@ def test_distinct_canonical_ids_do_not_merge_through_same_fallback(
     engine.dispose()
 
 
-def test_fallback_identity_is_stable_and_excludes_price() -> None:
+def test_url_identity_is_stable_and_excludes_price() -> None:
     parser = OtodomHtmlSnapshotParser()
     first = parser.parse_html(
         page(card(canonical_id=False, price="725 000 zł")), observed_at=OBSERVED_AT
@@ -222,8 +231,40 @@ def test_fallback_identity_is_stable_and_excludes_price() -> None:
         page(card(canonical_id=False, price="700 000 zł")), observed_at=OBSERVED_AT
     ).seeds[0]
 
-    assert first.listing.source_listing_id.startswith("fallback-")
+    assert first.listing.source_listing_id.startswith("url-")
     assert first.listing.source_listing_id == changed.listing.source_listing_id
+
+
+def test_canonical_url_identity_precedes_content_fallback_and_ignores_tracking() -> None:
+    parser = OtodomHtmlSnapshotParser()
+    first = parser.parse_html(
+        page(card(canonical_id=False, title="Original title")), observed_at=OBSERVED_AT
+    ).seeds[0]
+    changed = parser.parse_html(
+        page(
+            card(canonical_id=False, title="Updated marketing title").replace(
+                "?tracking=x", "?utm_source=saved-search&page=2"
+            )
+        ),
+        observed_at=OBSERVED_AT,
+    ).seeds[0]
+
+    assert first.listing.source_listing_id.startswith("url-")
+    assert first.listing.source_listing_id == changed.listing.source_listing_id
+    assert first.listing.url == changed.listing.url
+
+
+def test_distinct_urls_with_matching_summary_facts_do_not_merge() -> None:
+    result = OtodomHtmlSnapshotParser().parse_html(
+        page(
+            card(canonical_id=False),
+            card(canonical_id=False).replace("przykladowe-bez-identyfikatora", "other-flat"),
+        ),
+        observed_at=OBSERVED_AT,
+    )
+
+    assert len(result.seeds) == 2
+    assert result.seeds[0].listing.source_listing_id != result.seeds[1].listing.source_listing_id
 
 
 def test_missing_page_context_can_use_explicit_safe_overrides() -> None:

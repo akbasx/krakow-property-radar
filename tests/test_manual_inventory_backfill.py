@@ -61,6 +61,28 @@ def test_local_html_backfill_is_idempotent_and_creates_no_notification_intent(
     engine.dispose()
 
 
+def test_repeated_no_id_url_across_files_deduplicates_despite_title_or_tracking_changes(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "otodom"
+    directory.mkdir()
+    (directory / "first.html").write_text(
+        page(card(canonical_id=False, title="First title")), encoding="utf-8"
+    )
+    (directory / "overlap.html").write_text(
+        page(
+            card(canonical_id=False, title="Updated title").replace(
+                "?tracking=x", "?utm_campaign=overlap"
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_manual_backfill("otodom", directory, observed_at=OBSERVED_AT)
+
+    assert (parsed.cards_found, len(parsed.seeds), parsed.duplicates) == (2, 1, 1)
+
+
 def test_bad_file_isolated_and_unsupported_source_is_reported(tmp_path: Path) -> None:
     directory = tmp_path / "otodom"
     directory.mkdir()

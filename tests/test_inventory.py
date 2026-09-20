@@ -17,7 +17,8 @@ from app.inventory import InventoryImportError, InventoryService, load_inventory
 from app.inventory.models import InventorySeed
 from app.inventory.status import calculate_inventory_status
 from app.models.property_listing import PropertyListing
-from app.recommendations.service import RecommendationService
+from app.recommendations.service import RecommendationService, RecommendationSettings
+from app.scoring import RecommendationClass
 
 
 @pytest.fixture
@@ -120,6 +121,66 @@ def test_seed_import_is_idempotent_event_free_and_top_pick_eligible(
         assert record is not None and record.inventory_origin == SEEDED_ORIGIN
         assert session.scalar(select(func.count()).select_from(PriceHistoryRecord)) == 0
         assert session.scalar(select(func.count()).select_from(RecommendationRecord)) == 0
+
+
+def test_import_summary_uses_final_buyer_recommendation_classes(
+    inventory_components,
+) -> None:
+    _, repository, filter_engine = inventory_components
+    observed_at = datetime.now(UTC)
+    values = [
+        row(
+            "strong",
+            has_parking=True,
+            construction_year=2020,
+            condition="modern",
+            price_pln=600_000,
+            area_m2=90.0,
+            rooms=3,
+        ),
+        row(
+            "worth",
+            has_parking=None,
+            construction_year=None,
+            condition=None,
+            price_pln=700_000,
+            area_m2=80.0,
+            rooms=3,
+        ),
+        row(
+            "low",
+            has_parking=None,
+            construction_year=None,
+            condition=None,
+            price_pln=890_000,
+            area_m2=60.0,
+            rooms=2,
+        ),
+    ]
+    seeds = []
+    for item in values:
+        item.pop("observed_at")
+        seeds.append(InventorySeed(PropertyListing.model_validate(item), observed_at))
+
+    summary = InventoryService(repository, filter_engine).import_seeds(seeds)
+    final_classes = {
+        candidate.listing.source_listing_id: candidate.buyer_assessment.recommendation_class
+        for candidate in RecommendationService(
+            repository, filter_engine.profile, RecommendationSettings.from_environment()
+        ).buyer_ranking_candidates(limit=10_000)
+        if candidate.buyer_assessment is not None
+    }
+
+    assert final_classes == {
+        "strong": RecommendationClass.STRONG_CANDIDATE,
+        "worth": RecommendationClass.WORTH_REVIEWING,
+        "low": RecommendationClass.LOW_PRIORITY,
+    }
+    assert (summary.highly_recommended, summary.worth_reviewing, summary.low_priority) == (
+        1,
+        1,
+        1,
+    )
 
 
 def test_monitoring_observation_upgrades_seed_origin(inventory_components) -> None:

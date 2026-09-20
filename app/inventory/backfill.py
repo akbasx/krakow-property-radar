@@ -23,6 +23,8 @@ class ManualBackfillParseSummary:
     files_failed: int
     cards_found: int
     duplicates: int
+    within_file_duplicates: int
+    across_file_duplicates: int
     card_failures: int
     seeds: list[InventorySeed]
     unsupported_sources: tuple[str, ...]
@@ -44,11 +46,12 @@ def parse_manual_backfill(
     if source not in KNOWN_SOURCES:
         raise ValueError(f"Unknown local inventory source: {source}")
     if source not in SUPPORTED_SOURCES:
-        return ManualBackfillParseSummary(0, 0, 0, 0, 0, [], (source,))
+        return ManualBackfillParseSummary(0, 0, 0, 0, 0, 0, 0, [], (source,))
     paths = _html_paths(path)
     parser = OtodomHtmlSnapshotParser()
     timestamp = observed_at or datetime.now(UTC)
-    cards_found = duplicates = card_failures = files_failed = 0
+    cards_found = duplicates = within_file_duplicates = across_file_duplicates = 0
+    card_failures = files_failed = 0
     unique: dict[tuple[str, str], InventorySeed] = {}
     for input_path in paths:
         try:
@@ -58,11 +61,13 @@ def parse_manual_backfill(
             continue
         cards_found += result.cards_found
         duplicates += result.duplicates
+        within_file_duplicates += result.duplicates
         card_failures += result.failures
         for seed in result.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
             if identity in unique:
                 duplicates += 1
+                across_file_duplicates += 1
                 continue
             unique[identity] = seed
     return ManualBackfillParseSummary(
@@ -70,6 +75,8 @@ def parse_manual_backfill(
         files_failed,
         cards_found,
         duplicates,
+        within_file_duplicates,
+        across_file_duplicates,
         card_failures,
         list(unique.values()),
         (),
@@ -105,6 +112,7 @@ def _html_paths(path: Path) -> list[Path]:
 
 def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillParseSummary:
     files_processed = files_failed = cards_found = duplicates = card_failures = 0
+    within_file_duplicates = across_file_duplicates = 0
     unsupported: list[str] = []
     unique: dict[tuple[str, str], InventorySeed] = {}
     for summary in summaries:
@@ -112,12 +120,15 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         files_failed += summary.files_failed
         cards_found += summary.cards_found
         duplicates += summary.duplicates
+        within_file_duplicates += summary.within_file_duplicates
+        across_file_duplicates += summary.across_file_duplicates
         card_failures += summary.card_failures
         unsupported.extend(summary.unsupported_sources)
         for seed in summary.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
             if identity in unique:
                 duplicates += 1
+                across_file_duplicates += 1
             else:
                 unique[identity] = seed
     return ManualBackfillParseSummary(
@@ -125,6 +136,8 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         files_failed,
         cards_found,
         duplicates,
+        within_file_duplicates,
+        across_file_duplicates,
         card_failures,
         list(unique.values()),
         tuple(unsupported),

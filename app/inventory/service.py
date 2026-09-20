@@ -8,7 +8,8 @@ from app.database.repository import ListingRepository
 from app.deduplication import ClusterService, ListingSnapshot, find_possible_duplicates
 from app.filters import FilterDecision, HardFilterEngine
 from app.inventory.models import InventorySeed
-from app.scoring import OpportunityScorer, OpportunityTier
+from app.recommendations.service import RecommendationService, RecommendationSettings
+from app.scoring import OpportunityScorer, RecommendationClass
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +41,8 @@ class InventoryService:
         """Persist accepted snapshots without events, Telegram, or translation."""
 
         counts: Counter[FilterDecision] = Counter()
-        created = updated = shortlisted = highly = worth = low = 0
+        created = updated = shortlisted = 0
+        imported_identities: set[tuple[str, str]] = set()
         now = datetime.now(UTC)
         for seed in seeds:
             if seed.effective_first_seen_at > seed.last_seen_at:
@@ -77,14 +79,20 @@ class InventoryService:
             ClusterService(self.repository.session_factory).assign_listing(
                 seed.listing.source, seed.listing.source_listing_id
             )
+            imported_identities.add((current.source, current.source_listing_id))
             if opportunity.shortlisted:
                 shortlisted += 1
-            if opportunity.tier is OpportunityTier.HIGHLY_RECOMMENDED:
-                highly += 1
-            elif opportunity.tier is OpportunityTier.WORTH_REVIEWING:
-                worth += 1
-            else:
-                low += 1
+        final_classes = Counter(
+            candidate.buyer_assessment.recommendation_class
+            for candidate in RecommendationService(
+                self.repository,
+                self.filter_engine.profile,
+                RecommendationSettings.from_environment(),
+            ).buyer_ranking_candidates(limit=10_000)
+            if candidate.buyer_assessment is not None
+            and (candidate.listing.source, candidate.listing.source_listing_id)
+            in imported_identities
+        )
         snapshots = [
             ListingSnapshot(index, seed.listing, seed.last_seen_at)
             for index, seed in enumerate(seeds, start=1)
@@ -95,8 +103,8 @@ class InventoryService:
             updated=updated,
             filter_counts=counts,
             shortlisted=shortlisted,
-            highly_recommended=highly,
-            worth_reviewing=worth,
-            low_priority=low,
+            highly_recommended=final_classes[RecommendationClass.STRONG_CANDIDATE],
+            worth_reviewing=final_classes[RecommendationClass.WORTH_REVIEWING],
+            low_priority=final_classes[RecommendationClass.LOW_PRIORITY],
             possible_duplicates=len(find_possible_duplicates(snapshots)),
         )

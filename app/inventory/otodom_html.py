@@ -4,6 +4,7 @@ Access/compliance: input must be a local file saved manually by the user. This a
 does not request Otodom, follow links, resolve tracking URLs, or paginate.
 """
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -187,9 +188,10 @@ def _parse_card(
     if not url:
         return None
     canonical_id = _canonical_id(card, link, url)
-    source_listing_id = canonical_id or build_otodom_fallback_identity(
+    fallback_id = build_otodom_fallback_identity(
         resolved_property_type, title, location, area, rooms
     )
+    source_listing_id = canonical_id or _canonical_url_identity(url) or fallback_id
     market_type = _market_type_value(card.get("data-market-type"))
     return PropertyListing.model_validate(
         {
@@ -307,6 +309,15 @@ def _canonical_url(href: str) -> str:
     ):
         return ""
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _canonical_url_identity(url: str) -> str:
+    """Provide a stable same-source identity when Otodom omits its listing ID."""
+
+    if not url:
+        return ""
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return f"url-{digest[:24]}"
 
 
 def _canonical_id(card: Tag, link: Tag, url: str) -> str | None:
