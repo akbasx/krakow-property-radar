@@ -117,6 +117,7 @@ class RecommendationService:
         now=None,
         buyer_only=False,
         buyer_report=False,
+        preserve_possible_duplicates=False,
     ):
         now = now or datetime.now(UTC)
         from app.monitoring.market_benchmark import build_market_context_service
@@ -211,7 +212,10 @@ class RecommendationService:
             for candidate in eligible
             if candidate.category is RecommendationCategory.BEST_AVAILABLE
         ]
-        return self._suppress_near_duplicates(absolute + relative, limit)
+        ranked_candidates = absolute + relative
+        if preserve_possible_duplicates:
+            return ranked_candidates[:limit]
+        return self._suppress_near_duplicates(ranked_candidates, limit)
 
     def buyer_candidates(self, **kwargs):
         """Return only useful buyer-facing candidates for read-only Top Picks."""
