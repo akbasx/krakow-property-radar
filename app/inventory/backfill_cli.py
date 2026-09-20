@@ -67,6 +67,10 @@ def _print_summary(parsed, summary) -> None:
     print(f"  Within-file duplicate cards: {parsed.within_file_duplicates}")
     print(f"  Across-file duplicate cards: {parsed.across_file_duplicates}")
     print(f"Malformed/incomplete cards skipped: {parsed.card_failures}")
+    if parsed.failure_reasons:
+        print("Skipped-card reasons:")
+        for reason, count in sorted(parsed.failure_reasons.items()):
+            print(f"  {reason.replace('_', ' ')}: {count}")
     if parsed.unsupported_sources:
         print("Unsupported local HTML sources: " + ", ".join(parsed.unsupported_sources))
     if summary is None:

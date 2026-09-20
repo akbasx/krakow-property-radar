@@ -4,15 +4,17 @@ Access/compliance: this module only reads HTML files the user saved locally. It
 does not make HTTP requests, follow links, or automate portal browsing.
 """
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.inventory.models import InventorySeed
+from app.inventory.olx_html import OlxHtmlSnapshotParser
 from app.inventory.otodom_html import OtodomHtmlSnapshotParser
 
-SUPPORTED_SOURCES = ("otodom",)
+SUPPORTED_SOURCES = ("otodom", "olx")
 KNOWN_SOURCES = ("otodom", "nieruchomosci_online", "morizon", "olx", "domiporta")
 HTML_SUFFIXES = {".htm", ".html"}
 
@@ -26,6 +28,7 @@ class ManualBackfillParseSummary:
     within_file_duplicates: int
     across_file_duplicates: int
     card_failures: int
+    failure_reasons: dict[str, int]
     seeds: list[InventorySeed]
     unsupported_sources: tuple[str, ...]
 
@@ -46,12 +49,16 @@ def parse_manual_backfill(
     if source not in KNOWN_SOURCES:
         raise ValueError(f"Unknown local inventory source: {source}")
     if source not in SUPPORTED_SOURCES:
-        return ManualBackfillParseSummary(0, 0, 0, 0, 0, 0, 0, [], (source,))
+        return ManualBackfillParseSummary(0, 0, 0, 0, 0, 0, 0, {}, [], (source,))
     paths = _html_paths(path)
-    parser = OtodomHtmlSnapshotParser()
+    parser = {
+        "otodom": OtodomHtmlSnapshotParser(),
+        "olx": OlxHtmlSnapshotParser(),
+    }[source]
     timestamp = observed_at or datetime.now(UTC)
     cards_found = duplicates = within_file_duplicates = across_file_duplicates = 0
     card_failures = files_failed = 0
+    failure_reasons: Counter[str] = Counter()
     unique: dict[tuple[str, str], InventorySeed] = {}
     for input_path in paths:
         try:
@@ -63,6 +70,11 @@ def parse_manual_backfill(
         duplicates += result.duplicates
         within_file_duplicates += result.duplicates
         card_failures += result.failures
+        reasons = getattr(result, "failure_reasons", {})
+        if reasons:
+            failure_reasons.update(reasons)
+        elif result.failures:
+            failure_reasons["other"] += result.failures
         for seed in result.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
             if identity in unique:
@@ -78,6 +90,7 @@ def parse_manual_backfill(
         within_file_duplicates,
         across_file_duplicates,
         card_failures,
+        dict(failure_reasons),
         list(unique.values()),
         (),
     )
@@ -113,6 +126,7 @@ def _html_paths(path: Path) -> list[Path]:
 def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillParseSummary:
     files_processed = files_failed = cards_found = duplicates = card_failures = 0
     within_file_duplicates = across_file_duplicates = 0
+    failure_reasons: Counter[str] = Counter()
     unsupported: list[str] = []
     unique: dict[tuple[str, str], InventorySeed] = {}
     for summary in summaries:
@@ -123,6 +137,7 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         within_file_duplicates += summary.within_file_duplicates
         across_file_duplicates += summary.across_file_duplicates
         card_failures += summary.card_failures
+        failure_reasons.update(summary.failure_reasons)
         unsupported.extend(summary.unsupported_sources)
         for seed in summary.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
@@ -139,6 +154,7 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         within_file_duplicates,
         across_file_duplicates,
         card_failures,
+        dict(failure_reasons),
         list(unique.values()),
         tuple(unsupported),
     )

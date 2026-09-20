@@ -58,6 +58,7 @@ class InventoryService:
                 first_seen_at=seed.effective_first_seen_at,
                 last_seen_at=seed.last_seen_at,
                 alternate_source_listing_ids=seed.alternate_source_listing_ids,
+                preserve_existing=seed.preserve_existing,
             )
             created += int(was_created)
             updated += int(not was_created)

@@ -14,6 +14,7 @@ class InventorySeed:
     last_seen_at: datetime
     first_seen_at: datetime | None = None
     alternate_source_listing_ids: tuple[str, ...] = ()
+    preserve_existing: bool = False
 
     @property
     def effective_first_seen_at(self) -> datetime:

@@ -402,6 +402,7 @@ class ListingRepository:
         first_seen_at: datetime,
         last_seen_at: datetime,
         alternate_source_listing_ids: tuple[str, ...] = (),
+        preserve_existing: bool = False,
     ) -> bool:
         """Store a seed snapshot without producing events or price history.
 
@@ -442,6 +443,9 @@ class ListingRepository:
                 ensure_utc(record.first_seen_at), first_timestamp
             )
             if last_timestamp >= ensure_utc(record.last_seen_at):
+                record.last_seen_at = last_timestamp
+                if preserve_existing:
+                    return False
                 listing = listing.model_copy(
                     update={
                         "source": record.source,
@@ -449,7 +453,6 @@ class ListingRepository:
                     }
                 )
                 update_record_from_listing(record, listing)
-                record.last_seen_at = last_timestamp
             if not record.inventory_origin:
                 record.inventory_origin = MONITORED_ORIGIN
             return False
