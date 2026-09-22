@@ -533,8 +533,19 @@ def test_formatter_omits_very_long_tracking_url_safely(
     )
 
     assert url not in message
-    assert "Listing link omitted (long tracking URL)" in message
+    assert "Listing link unavailable" in message
     assert len(message) < 4096
+
+
+def test_formatter_canonicalizes_embedded_otodom_tracking_target(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    target = "https%3A%2F%2Fwww.otodom.pl%2Fpl%2Foferta%2Fhome-IDabc%3Futm_source%3Dalert"
+    url = f"https://clicks.alerts.otodom.pl/f/a/token?url={target}"
+
+    message = TelegramMessageFormatter().format(monitoring_result(listing_factory(url=url)))
+
+    assert 'href="https://www.otodom.pl/pl/oferta/home-IDabc"' in message
 
 
 @pytest.mark.parametrize("decision", [FilterDecision.MATCH, FilterDecision.REVIEW])

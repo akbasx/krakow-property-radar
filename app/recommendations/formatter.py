@@ -5,6 +5,7 @@ from html import escape
 from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
 from app.scoring import RecommendationClass
+from app.telegram.presentation import listing_link
 
 
 def format_recommendation(candidate, translated_title=None):
@@ -56,7 +57,7 @@ def format_recommendation(candidate, translated_title=None):
     lines.extend(_market_context_lines(candidate.market_context))
     lines.extend([
         "", f"Recently seen: {candidate.last_seen.date()} (availability unverified)",
-        _listing_link(listing.url),
+        listing_link(listing.url),
         f"Source: {escape(listing.source.title())}",
     ])
     return "\n".join(lines)

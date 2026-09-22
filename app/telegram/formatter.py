@@ -10,6 +10,7 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
 from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
+from app.telegram.presentation import listing_link
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -88,7 +89,7 @@ class TelegramMessageFormatter:
         if review_section:
             sections.append(review_section)
         sections.append(
-            f"{_listing_link(listing.url)}\n"
+            f"{listing_link(listing.url)}\n"
             f"Source: {escape(_source_name(listing.source))}"
         )
         return "\n\n".join(sections)
