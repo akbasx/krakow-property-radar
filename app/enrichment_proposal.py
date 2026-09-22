@@ -193,7 +193,10 @@ def _booleans(text: str, lowered: str) -> dict[str, ProposedFact]:
 
 def _condition(text: str, lowered: str) -> dict[str, ProposedFact]:
     patterns = (
-        ("developer_standard", r"\b(?:stan\s+deweloperski|deweloperski)\b"),
+        (
+            "developer_standard",
+            r"\b(?:stan(?:ie)?\s+dewelopersk(?:i|im)|dewelopersk(?:i|im))\b",
+        ),
         ("developer_standard", r"\bdo\s+wyko[n\u0144]czenia\b"),
         (
             "fully_renovated",

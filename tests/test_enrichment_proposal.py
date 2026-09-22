@@ -143,6 +143,24 @@ def test_balkonem_is_explicit_balcony_evidence(tmp_path: Path) -> None:
     assert _proposal(tmp_path, "Mieszkanie z balkonem.").facts["balcony"].value is True
 
 
+def test_unknown_structured_condition_does_not_block_descriptive_developer_standard(
+    tmp_path: Path,
+) -> None:
+    for unknown in ("-", "brak informacji"):
+        proposal = _proposal(
+            tmp_path,
+            f"Stan mieszkania: {unknown}\nLokal w stanie deweloperskim.",
+        )
+        assert proposal.facts["condition"].value == "developer_standard"
+        assert proposal.facts["condition"].confidence is Confidence.HIGH
+
+
+def test_primary_market_alone_does_not_imply_developer_standard(tmp_path: Path) -> None:
+    proposal = _proposal(tmp_path, "Rynek: pierwotny. Nowe mieszkanie w Krakowie.")
+
+    assert proposal.facts["condition"].value is None
+
+
 def test_otodom_standalone_header_location_is_a_high_confidence_address(tmp_path: Path) -> None:
     proposal = _proposal(
         tmp_path,
