@@ -111,6 +111,22 @@ def test_keyboard_is_compact_and_keeps_only_local_identity() -> None:
     assert parse_followup_callback("fu:65:unknown") is None
 
 
+def test_keyboard_uses_buyer_facing_labels_without_changing_callbacks() -> None:
+    keyboard = build_followup_keyboard(65)
+    buttons = {
+        button["text"]: button["callback_data"]
+        for row in keyboard["inline_keyboard"]
+        for button in row
+    }
+
+    assert buttons["⭐ Interested"] == "fu:65:FAVORITE"
+    assert buttons["🏠 Visited"] == "fu:65:VIEWING"
+    assert buttons["☎️ Contacted"] == "fu:65:CONTACTED"
+    assert buttons["❓ Need info"] == "fu:65:NEEDS_INFO"
+    assert buttons["🚫 Reject"] == "fu:65:REJECTED"
+    assert "fu:65:VIEWING_BOOKED" not in buttons.values()
+
+
 def test_keyboard_hides_invalid_actions_for_current_status() -> None:
     contacted = str(build_followup_keyboard(65, FollowupStatus.CONTACTED))
     viewing_booked = str(build_followup_keyboard(65, FollowupStatus.VIEWING_BOOKED))

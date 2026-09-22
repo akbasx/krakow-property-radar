@@ -34,8 +34,8 @@ def build_followup_keyboard(
     _append_row(
         rows,
         (
-            ("Needs info", "NEEDS_INFO", FollowupStatus.NEEDS_INFO),
-            ("Contacted", "CONTACTED", FollowupStatus.CONTACTED),
+            ("❓ Need info", "NEEDS_INFO", FollowupStatus.NEEDS_INFO),
+            ("☎️ Contacted", "CONTACTED", FollowupStatus.CONTACTED),
         ),
         listing_id,
         transitions,
@@ -43,8 +43,8 @@ def build_followup_keyboard(
     _append_row(
         rows,
         (
-            ("Viewing", "VIEWING", FollowupStatus.VIEWING_BOOKED),
-            ("Favorite", "FAVORITE", FollowupStatus.FAVORITE),
+            ("🏠 Visited", "VIEWING", FollowupStatus.VIEWING_BOOKED),
+            ("⭐ Interested", "FAVORITE", FollowupStatus.FAVORITE),
         ),
         listing_id,
         transitions,
@@ -52,13 +52,13 @@ def build_followup_keyboard(
     if status in {FollowupStatus.VIEWING_BOOKED, FollowupStatus.FAVORITE}:
         _append_row(
             rows,
-            (("Viewed", "VIEWED", FollowupStatus.VIEWED),),
+            (("🏠 Visited", "VIEWED", FollowupStatus.VIEWED),),
             listing_id,
             transitions,
         )
     _append_row(
         rows,
-        (("Reject", "REJECTED", FollowupStatus.REJECTED),),
+        (("🚫 Reject", "REJECTED", FollowupStatus.REJECTED),),
         listing_id,
         transitions,
     )
