@@ -166,6 +166,29 @@ def test_balcony_silence_and_terrace_do_not_imply_balcony(tmp_path: Path) -> Non
         assert _proposal(tmp_path, text).facts["balcony"].value is None
 
 
+def test_qualified_negative_parking_overrides_a_neutral_field_label(tmp_path: Path) -> None:
+    for text in (
+        "Miejsce parkingowe: brak przynależnego miejsca parkingowego",
+        "Miejsce parkingowe: brak miejsca parkingowego",
+    ):
+        proposal = _proposal(tmp_path, text)
+        assert proposal.facts["parking"].value == "not_available"
+        assert proposal.facts["parking"].confidence is Confidence.HIGH
+
+
+def test_parking_requires_explicit_availability_evidence(tmp_path: Path) -> None:
+    assert _proposal(tmp_path, "Miejsce parkingowe: tak").facts["parking"].value == "confirmed"
+    assert _proposal(tmp_path, "Miejsce parkingowe: -").facts["parking"].value is None
+    assert _proposal(tmp_path, "W pobliżu parking publiczny.").facts["parking"].value is None
+
+
+def test_mixed_explicit_parking_evidence_is_ambiguous(tmp_path: Path) -> None:
+    proposal = _proposal(tmp_path, "Miejsce parkingowe: tak. Bez miejsca parkingowego.")
+
+    assert proposal.facts["parking"].value is None
+    assert proposal.facts["parking"].ambiguous is True
+
+
 def test_unknown_structured_condition_does_not_block_descriptive_developer_standard(
     tmp_path: Path,
 ) -> None:

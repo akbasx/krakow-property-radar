@@ -116,23 +116,37 @@ def _extract(text: str) -> dict[str, ProposedFact]:
 
 
 def _parking(text: str, lowered: str) -> dict[str, ProposedFact]:
-    negative = re.search(
-        r"\b(?:brak|bez)\s+(?:miejsca\s+(?:parkingowego|postojowego)|parkingu|gara[\u017cz]u)\b",
-        lowered,
-    )
+    negative = _parking_negative(lowered)
     if negative:
         return {
             "parking": _high(
                 "not_available", _excerpt(text, negative.span()), "Explicit absence"
             )
         }
-    positive = re.search(
-        r"\b(?:miejsce\s+(?:parkingowe|postojowe)|parking|gara[\u017cz]|dwa\s+miejsca|przynale[\u017cz]ne\s+miejsce)\b",
-        lowered,
-    )
+    positive = _parking_positive(lowered)
     if positive:
         return {"parking": _high("confirmed", _excerpt(text, positive.span()), "Explicit parking")}
     return {}
+
+
+def _parking_negative(text: str):
+    return re.search(
+        r"\b(?:brak|bez)\s+(?:przynale[\u017cz]nego\s+)?miejsca\s+(?:parkingowego|postojowego)\b",
+        text,
+    )
+
+
+def _parking_positive(text: str):
+    return re.search(
+        r"\b(?:"
+        r"miejsce\s+(?:parkingowe|postojowe)\s*:\s*(?:tak|w\s+cenie|included)|"
+        r"miejsce\s+(?:parkingowe|postojowe)\s+w\s+gara[\u017cz]u|"
+        r"(?:miejsce\s+postojowe\s+przynale[\u017cz]ne|przynale[\u017cz]ne\s+miejsce\s+postojowe)|"
+        r"parking\s+(?:included|w\s+cenie)|"
+        r"gara[\u017cz]\s+(?:included|w\s+cenie|przynale[\u017cz]ny|w\s+bryle\s+budynku)"
+        r")\b",
+        text,
+    )
 
 
 def _address(text: str, *, source_text: str) -> tuple[str, tuple[int, int]] | None:
@@ -262,6 +276,8 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
     balcony_negative = re.search(r"\b(?:brak|bez)\s+balkon(?:u|ów)?\b", normalized)
     balcony_positive = re.search(r"\b(?:balkon(?:em|u|ami)?|loggia)\b", normalized)
     garden_terrace = facts["garden"].value is True and facts["terrace"].value is True
+    if _parking_negative(normalized) and _parking_positive(normalized):
+        ambiguities.add("parking")
     if structured_balcony:
         if garden_terrace or (balcony_positive and balcony_negative):
             ambiguities.add("balcony")
