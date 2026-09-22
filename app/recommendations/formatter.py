@@ -124,7 +124,9 @@ def _format_compact_recommendation(
         else "WORTH REVIEWING"
     )
     lines = [
-        f"🏠 {label} · {score.score}/100",
+        f"🏠 {label} · {assessment.ranking_score}/100"
+        if assessment is not None
+        else f"🏠 {label}",
         f"📍 {escape(location)}",
         f"🇵🇱 {escape(listing.title)}",
         f"💰 {listing.price_pln:,} PLN",

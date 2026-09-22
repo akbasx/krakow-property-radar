@@ -420,7 +420,8 @@ def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
     message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=opportunity)
     )
-    assert "🏠 NEW · STRONG CANDIDATE · 84/100" in message
+    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in message
+    assert "84/100" not in message
     assert "WHY IT FITS" in message
     assert "Condition unknown" in message
 
@@ -486,7 +487,7 @@ def test_formatter_shows_low_priority_buyer_fit_for_major_work(
         )
     )
 
-    assert "🏠 NEW · LOW PRIORITY · 20/100" in message
+    assert "🏠 NEW · LOW PRIORITY · 0/100" in message
     assert "CHECK" in message
     assert "Buyer fit:" not in message
 
@@ -496,13 +497,13 @@ def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
 ) -> None:
     worth = OpportunityScore(72, OpportunityTier.WORTH_REVIEWING, ["Parking confirmed"], [])
     normal = OpportunityScore(64, OpportunityTier.NORMAL, ["Parking confirmed"], [])
-    assert "🏠 NEW · STRONG CANDIDATE · 72/100" in TelegramMessageFormatter().format(
+    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=worth)
     )
     normal_message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=normal)
     )
-    assert "🏠 NEW · STRONG CANDIDATE · 64/100" in normal_message
+    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in normal_message
     assert "Opportunity score" not in normal_message
 
 
@@ -738,6 +739,9 @@ def test_persisted_preview_uses_effective_manual_facts(
     assert "🛗 Elevator ✅" in output
     assert "Condition unknown" not in output
     assert "Outdoor-space information unknown" not in output
+    assert "Developer standard — interior finishing required" not in output
+    assert "• Interior finishing required" in output
+    assert "🚗 Parking ✅ · 🏢 Floor 0\n🛗 Elevator ✅ · 🌿 Garden ✅" in output
 
 
 @pytest.mark.parametrize(

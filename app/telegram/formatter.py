@@ -235,6 +235,10 @@ class TelegramMessageFormatter:
             facts.append(f"🏗️ Built {listing.construction_year}")
         if listing.condition is not None and listing.condition.value != "unknown":
             facts.append(f"🏗️ {_condition_label(listing.condition.value)}")
+        return "\n".join(
+            " · ".join(facts[index : index + 2])
+            for index in range(0, len(facts), 2)
+        )
         return " · ".join(facts)
 
     @staticmethod
@@ -285,7 +289,7 @@ def _presentation_heading(result: MonitoringResult, assessment) -> str:
     label = "WORTH REVIEWING"
     if assessment is not None:
         label = assessment.recommendation_class.value.replace("_", " ")
-    score = "" if result.opportunity_score is None else f" · {result.opportunity_score.score}/100"
+    score = "" if assessment is None else f" · {assessment.ranking_score}/100"
     is_new = result.listing_event and result.listing_event.event_type is ListingEventType.NEW
     prefix = "NEW · " if is_new else ""
     return f"🏠 {prefix}{label}{score}"
@@ -306,7 +310,10 @@ def _decision_sections(result: MonitoringResult, assessment) -> str:
         bullets = "\n".join(f"• {escape(reason)}" for reason in positives[:4])
         sections.append("WHY IT FITS\n" + bullets)
     if cautions:
-        sections.append("CHECK\n" + "\n".join(f"• {escape(reason)}" for reason in cautions[:4]))
+        sections.append(
+            "CHECK\n"
+            + "\n".join(f"• {escape(_present_caution(reason))}" for reason in cautions[:4])
+        )
     return "\n\n".join(sections)
 
 
@@ -326,6 +333,12 @@ def _unique_reasons(reasons) -> list[str]:
             seen.add(normalized)
             unique.append(display)
     return unique
+
+
+def _present_caution(reason: str) -> str:
+    if reason.startswith("Developer standard"):
+        return "Interior finishing required"
+    return reason
 
 
 def _compact_market_context(context) -> str:
