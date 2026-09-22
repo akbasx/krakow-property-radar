@@ -143,6 +143,29 @@ def test_balkonem_is_explicit_balcony_evidence(tmp_path: Path) -> None:
     assert _proposal(tmp_path, "Mieszkanie z balkonem.").facts["balcony"].value is True
 
 
+def test_structured_and_inflected_positive_balcony_evidence_agree(tmp_path: Path) -> None:
+    for description in ("z balkonami", "z balkonem"):
+        proposal = _proposal(
+            tmp_path,
+            f"Powierzchnia dodatkowa: balkon (5,50 m²). Mieszkanie {description}.",
+        )
+        assert proposal.facts["balcony"].value is True
+        assert proposal.facts["balcony"].confidence is Confidence.HIGH
+        assert proposal.ambiguities == ()
+
+
+def test_explicit_negative_balcony_conflicts_with_positive_evidence(tmp_path: Path) -> None:
+    proposal = _proposal(tmp_path, "Powierzchnia dodatkowa: balkon. Bez balkonu.")
+
+    assert proposal.facts["balcony"].value is None
+    assert proposal.facts["balcony"].ambiguous is True
+
+
+def test_balcony_silence_and_terrace_do_not_imply_balcony(tmp_path: Path) -> None:
+    for text in ("Trzy pokoje.", "Mieszkanie z tarasem."):
+        assert _proposal(tmp_path, text).facts["balcony"].value is None
+
+
 def test_unknown_structured_condition_does_not_block_descriptive_developer_standard(
     tmp_path: Path,
 ) -> None:

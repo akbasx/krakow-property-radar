@@ -181,8 +181,15 @@ def _booleans(text: str, lowered: str) -> dict[str, ProposedFact]:
         result["elevator"] = _high(
             not bool(negative), _excerpt(text, elevator.span()), "Explicit elevator"
         )
+    balcony_negative = re.search(r"\b(?:brak|bez)\s+balkon(?:u|ów)?\b", lowered)
+    balcony_positive = re.search(r"\b(?:balkon(?:em|u|ami)?|loggia)\b", lowered)
+    if balcony_negative or balcony_positive:
+        match = balcony_negative or balcony_positive
+        assert match is not None
+        result["balcony"] = _high(
+            not bool(balcony_negative), _excerpt(text, match.span()), "Explicit balcony"
+        )
     for field, pattern in {
-        "balcony": r"\b(?:balkon(?:em|u)?|loggia)\b",
         "terrace": r"\btaras(?:em|u)?\b",
         "garden": r"\bogr[o\u00f3]d(?:ek|ka|kiem|em|u)?\b",
     }.items():
@@ -252,8 +259,11 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
     ambiguities = set()
     if len(_main_standalone_locations(text)) > 1:
         ambiguities.add("address")
+    balcony_negative = re.search(r"\b(?:brak|bez)\s+balkon(?:u|ów)?\b", normalized)
+    balcony_positive = re.search(r"\b(?:balkon(?:em|u|ami)?|loggia)\b", normalized)
+    garden_terrace = facts["garden"].value is True and facts["terrace"].value is True
     if structured_balcony:
-        if "garden" in facts and "terrace" in facts:
+        if garden_terrace or (balcony_positive and balcony_negative):
             ambiguities.add("balcony")
         return ambiguities
     lowered = " ".join(text.split()).casefold()
@@ -261,8 +271,9 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
         r"\bbalkon\w*\s*(?:o\s+powierzchni)?\s*(\d+(?:[,.]\d+)?)\s*m[²2]",
         lowered,
     )
-    garden_terrace = "garden" in facts and "terrace" in facts
     if balcony_area and garden_terrace:
+        ambiguities.add("balcony")
+    if balcony_positive and balcony_negative:
         ambiguities.add("balcony")
     return ambiguities
 
