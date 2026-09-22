@@ -45,6 +45,8 @@ junit.xml
 data/property_radar.db*
 data/inventory/
 data/manual_inventory/
+data/enrichment_input/*
+!data/enrichment_input/.gitkeep
 
 # VS Code
 .vscode/

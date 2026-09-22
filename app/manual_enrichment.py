@@ -1,10 +1,26 @@
-"""Read effective, manually verified listing facts without changing source records."""
+"""Read and explicitly save manual facts without changing source records."""
+
+from datetime import UTC, datetime
 
 from sqlalchemy import inspect, select
 
-from app.database.models import ManualListingEnrichment
+from app.database.models import ListingRecord, ManualListingEnrichment
 from app.models.property_listing import PropertyCondition
 from app.recommendations.followup import _resolve_target
+
+MANUAL_FIELD_COLUMNS = {
+    "parking": "parking_status",
+    "year": "construction_year",
+    "address": "address",
+    "condition": "condition",
+    "floor": "floor",
+    "elevator": "elevator",
+    "balcony": "balcony",
+    "terrace": "terrace",
+    "garden": "garden",
+    "garden_legal_status": "garden_legal_status",
+    "notes": "notes",
+}
 
 
 def parking_status_value(status: str | None) -> bool | None:
@@ -15,6 +31,50 @@ def parking_status_value(status: str | None) -> bool | None:
         "not_available": False,
         "unknown": None,
     }.get(status)
+
+
+def save_manual_facts(
+    session, listing_id: int, values: dict[str, object], *, allow_overwrite: bool
+):
+    """Save explicit facts to the canonical manual record, never to source facts.
+
+    Returns ``(applied, conflicts)`` keyed by proposal/manual field name.  A
+    record is created only when at least one value is actually accepted.
+    """
+
+    record = session.get(ListingRecord, listing_id)
+    if record is None:
+        raise LookupError(f"Listing not found: DB {listing_id}")
+    target = _resolve_target(session, listing_id)
+    manual = session.scalar(
+        select(ManualListingEnrichment).where(
+            ManualListingEnrichment.listing_id == target.listing_id
+        )
+    )
+    accepted = {}
+    conflicts = {}
+    for field, value in values.items():
+        if field not in MANUAL_FIELD_COLUMNS or value is None:
+            continue
+        column = MANUAL_FIELD_COLUMNS[field]
+        current = None if manual is None else getattr(manual, column)
+        if current is not None and current != value and not allow_overwrite:
+            conflicts[field] = current
+            continue
+        if current != value:
+            accepted[field] = value
+    if not accepted:
+        return accepted, conflicts
+    now = datetime.now(UTC)
+    if manual is None:
+        manual = ManualListingEnrichment(
+            listing_id=target.listing_id, verified_at=now, updated_at=now
+        )
+        session.add(manual)
+    for field, value in accepted.items():
+        setattr(manual, MANUAL_FIELD_COLUMNS[field], value)
+    manual.updated_at = now
+    return accepted, conflicts
 
 
 def effective_listing(session, record, listing):

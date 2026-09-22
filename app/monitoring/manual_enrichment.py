@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
 from app.database.models import ListingRecord, ManualListingEnrichment
-from app.manual_enrichment import parking_status_value
+from app.manual_enrichment import MANUAL_FIELD_COLUMNS, parking_status_value, save_manual_facts
 from app.models.property_listing import PropertyCondition
 from app.recommendations.followup import _resolve_target
 
@@ -96,40 +96,14 @@ def _set(path: Path, args) -> int:
             listing = session.get(ListingRecord, args.listing_id)
             if listing is None:
                 raise LookupError(f"Listing not found: DB {args.listing_id}")
-            target = _resolve_target(session, args.listing_id)
-            manual = (
-                session.query(ManualListingEnrichment)
-                .filter_by(listing_id=target.listing_id)
-                .one_or_none()
-            )
-            now = datetime.now(UTC)
-            if manual is None:
-                manual = ManualListingEnrichment(
-                    listing_id=target.listing_id, verified_at=now, updated_at=now
-                )
-                session.add(manual)
-            fields = {
-                "parking": "parking_status",
-                "year": "construction_year",
-                "address": "address",
-                "condition": "condition",
-                "floor": "floor",
-                "elevator": "elevator",
-                "balcony": "balcony",
-                "terrace": "terrace",
-                "garden": "garden",
-                "garden_legal_status": "garden_legal_status",
-                "notes": "notes",
+            values = {
+                field: getattr(args, field)
+                for field in MANUAL_FIELD_COLUMNS
+                if getattr(args, field) is not None
             }
-            supplied = 0
-            for argument, column in fields.items():
-                value = getattr(args, argument)
-                if value is not None:
-                    setattr(manual, column, value)
-                    supplied += 1
-            if not supplied:
+            if not values:
                 raise ValueError("Provide at least one field to set.")
-            manual.updated_at = now
+            save_manual_facts(session, args.listing_id, values, allow_overwrite=True)
         print(f"Manual enrichment saved for DB {args.listing_id}.")
         return 0
     except (LookupError, ValueError) as error:

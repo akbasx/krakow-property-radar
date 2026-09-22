@@ -1,0 +1,275 @@
+"""Conservative, local-file-only extraction for manual enrichment proposals.
+
+Access/compliance: this module accepts caller-supplied local text or HTML only.
+It performs no URL access, browser automation, network request, or persistence.
+"""
+
+import re
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from bs4 import BeautifulSoup
+
+
+class Confidence(StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+@dataclass(frozen=True, slots=True)
+class ProposedFact:
+    value: object | None
+    confidence: Confidence | None = None
+    evidence: str | None = None
+    reason: str | None = None
+    ambiguous: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EnrichmentProposal:
+    listing_id: int
+    source_file: Path
+    facts: dict[str, ProposedFact]
+    ambiguities: tuple[str, ...] = ()
+
+    def applicable(self, fields: set[str] | None = None) -> dict[str, object]:
+        """Return only high-confidence, unambiguous known values."""
+
+        return {
+            name: fact.value
+            for name, fact in self.facts.items()
+            if (fields is None or name in fields)
+            and fact.value is not None
+            and fact.confidence is Confidence.HIGH
+            and not fact.ambiguous
+        }
+
+
+_FIELDS = (
+    "parking",
+    "year",
+    "address",
+    "condition",
+    "floor",
+    "elevator",
+    "balcony",
+    "terrace",
+    "garden",
+    "garden_legal_status",
+    "notes",
+)
+
+
+def read_local_text(path: Path) -> str:
+    """Read a UTF-8 local file and retain only visible text for HTML input."""
+
+    raw = path.read_text(encoding="utf-8")
+    if path.suffix.casefold() in {".html", ".htm"}:
+        return BeautifulSoup(raw, "html.parser").get_text("\n", strip=True)
+    return raw
+
+
+def propose(listing_id: int, source_file: Path) -> EnrichmentProposal:
+    """Create a proposal from one local file, without consulting or changing a DB."""
+
+    text = read_local_text(source_file)
+    facts = {name: ProposedFact(None) for name in _FIELDS}
+    facts.update(_extract(text))
+    ambiguities = _ambiguities(text, facts)
+    for name in ambiguities:
+        fact = facts[name]
+        facts[name] = ProposedFact(
+            None,
+            fact.confidence,
+            fact.evidence,
+            "Conflicting structured and descriptive evidence; review required.",
+            True,
+        )
+    return EnrichmentProposal(listing_id, source_file, facts, tuple(sorted(ambiguities)))
+
+
+def _extract(text: str) -> dict[str, ProposedFact]:
+    normalized = _normalize_local_text(text)
+    lowered = normalized.casefold()
+    facts: dict[str, ProposedFact] = {}
+    if match := re.search(r"\brok\s+budowy\s*[:\-]?\s*((?:19|20)\d{2})\b", lowered):
+        facts["year"] = _high(
+            int(match.group(1)), _excerpt(normalized, match.span()), "Structured year"
+        )
+    if address := _address(normalized):
+        value, span = address
+        facts["address"] = _high(value, _excerpt(normalized, span), "Structured address")
+    if match := re.search(r"\bparter\b(?:\s*/\s*\d+)?", lowered):
+        facts["floor"] = _high(0, _excerpt(normalized, match.span()), "Explicit ground floor")
+    elif match := re.search(r"\bpi[e\u0119]tro\s*[:\-]?\s*(-?\d+)\b", lowered):
+        facts["floor"] = _high(
+            int(match.group(1)), _excerpt(normalized, match.span()), "Structured floor"
+        )
+
+    facts.update(_parking(normalized, lowered))
+    facts.update(_booleans(normalized, lowered))
+    facts.update(_condition(normalized, lowered))
+    facts.update(_garden_status(normalized, lowered, facts))
+    return facts
+
+
+def _parking(text: str, lowered: str) -> dict[str, ProposedFact]:
+    negative = re.search(
+        r"\b(?:brak|bez)\s+(?:miejsca\s+(?:parkingowego|postojowego)|parkingu|gara[\u017cz]u)\b",
+        lowered,
+    )
+    if negative:
+        return {
+            "parking": _high(
+                "not_available", _excerpt(text, negative.span()), "Explicit absence"
+            )
+        }
+    positive = re.search(
+        r"\b(?:miejsce\s+(?:parkingowe|postojowe)|parking|gara[\u017cz]|dwa\s+miejsca|przynale[\u017cz]ne\s+miejsce)\b",
+        lowered,
+    )
+    if positive:
+        return {"parking": _high("confirmed", _excerpt(text, positive.span()), "Explicit parking")}
+    return {}
+
+
+def _address(text: str) -> tuple[str, tuple[int, int]] | None:
+    """Prefer a bounded explicit address section over a title's street mention."""
+
+    structured_match = re.search(
+        r"\badres\s*:\s*(.+?)(?=\s+(?:(?:otoczenie|w\s+pobli\u017cu|opis\s+nieruchomo\u015bci)\s*:?)\b|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if structured_match:
+        value = structured_match.group(1).strip(" ,;.-")
+        if value:
+            return value, structured_match.span()
+    match = re.search(
+        r"\badres\s*:\s*(.+?)(?=\s+(?:w\s+pobli[żz]u|opis\s+nieruchomo[śs]ci)\b|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if match:
+        value = match.group(1).strip(" ,;.-")
+        if value:
+            return value, match.span()
+    match = re.search(
+        r"\bul\.\s*([^\n|]{3,80}?)(?=\s+(?:zobacz|pi[eę]tro)\b|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if match:
+        value = match.group(1).strip(" ,;.-")
+        if value:
+            return value, match.span()
+    return None
+
+
+def _booleans(text: str, lowered: str) -> dict[str, ProposedFact]:
+    result = {}
+    negative = re.search(r"\b(?:brak|bez)\s+windy\b", lowered)
+    elevator = negative or re.search(r"\bwinda\b", lowered)
+    if elevator:
+        result["elevator"] = _high(
+            not bool(negative), _excerpt(text, elevator.span()), "Explicit elevator"
+        )
+    for field, pattern in {
+        "balcony": r"\b(?:balkon(?:em|u)?|loggia)\b",
+        "terrace": r"\btaras(?:em|u)?\b",
+        "garden": r"\bogr[o\u00f3]d(?:ek|ka|kiem|em|u)?\b",
+    }.items():
+        if match := re.search(pattern, lowered):
+            result[field] = _high(True, _excerpt(text, match.span()), f"Explicit {field}")
+    return result
+
+
+def _condition(text: str, lowered: str) -> dict[str, ProposedFact]:
+    patterns = (
+        ("developer_standard", r"\b(?:stan\s+deweloperski|deweloperski)\b"),
+        ("developer_standard", r"\bdo\s+wyko[n\u0144]czenia\b"),
+        (
+            "fully_renovated",
+            r"\b(?:po\s+(?:generalnym\s+)?remoncie|[\u015bs]wie[\u017cz]o\s+po\s+remoncie)\b",
+        ),
+        ("needs_renovation", r"\b(?:do\s+remontu|wymaga\s+remontu)\b"),
+        ("modern", r"\b(?:bardzo\s+dobry|nowoczesne)\b"),
+    )
+    for value, pattern in patterns:
+        if match := re.search(pattern, lowered):
+            return {"condition": _high(value, _excerpt(text, match.span()), "Explicit condition")}
+    return {}
+
+
+def _garden_status(
+    text: str, lowered: str, facts: dict[str, ProposedFact]
+) -> dict[str, ProposedFact]:
+    if "garden" not in facts:
+        return {}
+    patterns = (
+        (
+            "exclusive_use",
+            r"\b(?:na\s+wy[\u0142l][\u0105a]czno[\u015b\u0107sc]|wy[\u0142l][\u0105a]czne(?:go)?\s+korzystani[ea])\b",
+        ),
+        ("shared", r"\b(?:ogr[o\u00f3]d\s+wsp[o\u00f3]lny|wsp[o\u00f3]lne\s+korzystanie)\b"),
+        (
+            "deeded",
+            r"\b(?:ogr[o\u00f3]d\s+przynale[\u017cz]ny|w[\u0142l]asno[\u015b\u0107sc]\s+ogr[o\u00f3]dka)\b",
+        ),
+    )
+    for value, pattern in patterns:
+        if match := re.search(pattern, lowered):
+            return {
+                "garden_legal_status": _high(
+                    value, _excerpt(text, match.span()), "Explicit legal/use status"
+                )
+            }
+    return {
+        "garden_legal_status": ProposedFact(
+            "unknown", Confidence.LOW, None, "Garden presence does not establish legal status."
+        )
+    }
+
+
+def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
+    """Detect the known structured-balcony versus garden/terrace ambiguity."""
+
+    normalized = _normalize_local_text(text).casefold()
+    structured_balcony = re.search(
+        r"\bpowierzchnia\s+dodatkowa\s*:\s*balkon\b[^.]{0,80}?\(\s*\d+(?:[,.]\d+)?\s*m(?:²|2)\s*\)",
+        normalized,
+    )
+    if structured_balcony:
+        return {"balcony"} if "garden" in facts and "terrace" in facts else set()
+    lowered = " ".join(text.split()).casefold()
+    balcony_area = re.search(
+        r"\bbalkon\w*\s*(?:o\s+powierzchni)?\s*(\d+(?:[,.]\d+)?)\s*m[²2]",
+        lowered,
+    )
+    garden_terrace = "garden" in facts and "terrace" in facts
+    if balcony_area and garden_terrace:
+        return {"balcony"}
+    return set()
+
+
+def _high(value, evidence: str, reason: str) -> ProposedFact:
+    return ProposedFact(value, Confidence.HIGH, evidence, reason)
+
+
+def _excerpt(text: str, span: tuple[int, int], width: int = 90) -> str:
+    start = max(0, span[0] - 25)
+    end = min(len(text), span[1] + width)
+    return text[start:end].strip()
+
+
+def _normalize_local_text(text: str) -> str:
+    """Normalize whitespace and repair a wholly mojibake local snapshot safely."""
+
+    compact = " ".join(text.split())
+    try:
+        repaired = compact.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        repaired = compact
+    return repaired
