@@ -98,7 +98,7 @@ def _extract(text: str) -> dict[str, ProposedFact]:
         facts["year"] = _high(
             int(match.group(1)), _excerpt(normalized, match.span()), "Structured year"
         )
-    if address := _address(normalized):
+    if address := _address(normalized, source_text=text):
         value, span = address
         facts["address"] = _high(value, _excerpt(normalized, span), "Structured address")
     if match := re.search(r"\bparter\b(?:\s*/\s*\d+)?", lowered):
@@ -135,7 +135,7 @@ def _parking(text: str, lowered: str) -> dict[str, ProposedFact]:
     return {}
 
 
-def _address(text: str) -> tuple[str, tuple[int, int]] | None:
+def _address(text: str, *, source_text: str) -> tuple[str, tuple[int, int]] | None:
     """Prefer a bounded explicit address section over a title's street mention."""
 
     structured_match = re.search(
@@ -147,6 +147,11 @@ def _address(text: str) -> tuple[str, tuple[int, int]] | None:
         value = structured_match.group(1).strip(" ,;.-")
         if value:
             return value, structured_match.span()
+    standalone_locations = _main_standalone_locations(source_text)
+    if len(standalone_locations) == 1:
+        value = standalone_locations[0]
+        span = text.find(value)
+        return value, (span, span + len(value))
     match = re.search(
         r"\badres\s*:\s*(.+?)(?=\s+(?:w\s+pobli[żz]u|opis\s+nieruchomo[śs]ci)\b|$)",
         text,
@@ -241,8 +246,13 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
         r"\bpowierzchnia\s+dodatkowa\s*:\s*balkon\b[^.]{0,80}?\(\s*\d+(?:[,.]\d+)?\s*m(?:²|2)\s*\)",
         normalized,
     )
+    ambiguities = set()
+    if len(_main_standalone_locations(text)) > 1:
+        ambiguities.add("address")
     if structured_balcony:
-        return {"balcony"} if "garden" in facts and "terrace" in facts else set()
+        if "garden" in facts and "terrace" in facts:
+            ambiguities.add("balcony")
+        return ambiguities
     lowered = " ".join(text.split()).casefold()
     balcony_area = re.search(
         r"\bbalkon\w*\s*(?:o\s+powierzchni)?\s*(\d+(?:[,.]\d+)?)\s*m[²2]",
@@ -250,8 +260,8 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
     )
     garden_terrace = "garden" in facts and "terrace" in facts
     if balcony_area and garden_terrace:
-        return {"balcony"}
-    return set()
+        ambiguities.add("balcony")
+    return ambiguities
 
 
 def _high(value, evidence: str, reason: str) -> ProposedFact:
@@ -267,9 +277,33 @@ def _excerpt(text: str, span: tuple[int, int], width: int = 90) -> str:
 def _normalize_local_text(text: str) -> str:
     """Normalize whitespace and repair a wholly mojibake local snapshot safely."""
 
-    compact = " ".join(text.split())
+    compact = " ".join(_repair_mojibake(text).split())
+
+    return compact
+
+
+def _repair_mojibake(text: str) -> str:
+    """Repair UTF-8 text that was decoded as Latin-1, without changing normal text."""
+
     try:
-        repaired = compact.encode("latin-1").decode("utf-8")
+        return text.encode("latin-1").decode("utf-8")
     except UnicodeError:
-        repaired = compact
-    return repaired
+        return text
+
+
+def _main_standalone_locations(text: str) -> tuple[str, ...]:
+    """Return credible standalone locations before the main property-details section."""
+
+    lines = _repair_mojibake(text).splitlines()
+    header = []
+    for line in lines:
+        if line.strip().casefold() in {"mieszkanie na sprzedaż", "property details"}:
+            break
+        header.append(line.strip())
+    voivodeship = r"[a-z\u0105\u0107\u0119\u0142\u0144\u00f3\u015b\u017a\u017c -]+skie"
+    location = re.compile(
+        rf"^([^,\n]{{2,80}}(?:,\s*[^,\n]{{2,80}}){{2,4}},\s*{voivodeship})$",
+        re.IGNORECASE,
+    )
+    matches = (match.group(1) for line in header if (match := location.match(line)))
+    return tuple(dict.fromkeys(matches))

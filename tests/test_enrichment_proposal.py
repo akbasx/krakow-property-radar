@@ -143,6 +143,45 @@ def test_balkonem_is_explicit_balcony_evidence(tmp_path: Path) -> None:
     assert _proposal(tmp_path, "Mieszkanie z balkonem.").facts["balcony"].value is True
 
 
+def test_otodom_standalone_header_location_is_a_high_confidence_address(tmp_path: Path) -> None:
+    proposal = _proposal(
+        tmp_path,
+        "Nowe mieszkanie\n"
+        "Leona Petra\u017cyckiego, Olszyny, D\u0119bniki, Krak\u00f3w, ma\u0142opolskie\n"
+        "Miejsca w pobli\u017cu\nMieszkanie na sprzeda\u017c",
+    )
+
+    assert proposal.facts["address"].value == (
+        "Leona Petra\u017cyckiego, Olszyny, D\u0119bniki, Krak\u00f3w, ma\u0142opolskie"
+    )
+    assert proposal.facts["address"].confidence is Confidence.HIGH
+
+
+def test_later_agency_and_similar_listing_locations_do_not_override_header(tmp_path: Path) -> None:
+    main = "Leona Petra\u017cyckiego, Olszyny, D\u0119bniki, Krak\u00f3w, ma\u0142opolskie"
+    proposal = _proposal(
+        tmp_path,
+        f"{main}\nMieszkanie na sprzeda\u017c\n"
+        "ul. Hetmana 17A, Grzeg\u00f3rzki, Krak\u00f3w, ma\u0142opolskie\n"
+        "Zbo\u017cowa 12, Wieliczka, wielicki, ma\u0142opolskie",
+    )
+
+    assert proposal.facts["address"].value == main
+
+
+def test_ambiguous_header_locations_remain_unknown(tmp_path: Path) -> None:
+    proposal = _proposal(
+        tmp_path,
+        "Pierwsza 1, Kliny, Krak\u00f3w, ma\u0142opolskie\n"
+        "Druga 2, D\u0119bniki, Krak\u00f3w, ma\u0142opolskie\n"
+        "Mieszkanie na sprzeda\u017c",
+    )
+
+    assert proposal.facts["address"].value is None
+    assert proposal.facts["address"].ambiguous is True
+    assert "address" in proposal.ambiguities
+
+
 def _database(tmp_path: Path):
     path = tmp_path / "proposal.db"
     engine = create_database_engine(f"sqlite:///{path}")
