@@ -156,32 +156,48 @@ def _format_compact_recommendation(
 def _recommendation_facts(listing) -> str:
     facts: list[str] = []
     if listing.has_parking is True:
-        facts.append("Parking: yes")
+        facts.append("🚗 Parking ✅")
     elif listing.has_parking is False:
-        facts.append("Parking: no")
+        facts.append("🚗 Parking ❌")
     if listing.floor is not None:
-        facts.append(f"Floor: {listing.floor}")
+        facts.append(f"🏢 Floor {listing.floor}")
+    if listing.elevator is True:
+        facts.append("🛗 Elevator ✅")
+    elif listing.elevator is False:
+        facts.append("🛗 Elevator ❌")
     if listing.has_garden is True:
-        facts.append("Garden")
+        facts.append("🌿 Garden ✅")
     if listing.has_balcony is True:
-        facts.append("Balcony")
+        facts.append("🌇 Balcony ✅")
     if listing.has_terrace is True:
-        facts.append("Terrace")
+        facts.append("🏡 Terrace ✅")
     if listing.construction_year is not None:
-        facts.append(f"Built {listing.construction_year}")
+        facts.append(f"🏗️ Built {listing.construction_year}")
+    if listing.condition is not None and listing.condition.value != "unknown":
+        facts.append(f"🏗️ {_condition_label(listing.condition.value)}")
     return " · ".join(facts)
 
 
 def _compact_market_context(context) -> list[str]:
     if context is None:
         return []
+    relation = "below" if context.delta_percent < 0 else "above"
     return [
-        "MARKET",
-        f"{context.listing_price_per_m2:,.0f} PLN/m² vs "
-        f"{context.benchmark_median_price_per_m2:,.0f} PLN/m² median "
-        f"({context.delta_percent:+.1f}%) · evidence {context.evidence_quality.value.lower()}",
+        "📊 MARKET",
+        f"{context.listing_price_per_m2:,.0f} PLN/m²",
+        f"Area median: {context.benchmark_median_price_per_m2:,.0f} PLN/m²",
+        f"≈ {abs(context.delta_percent):.1f}% {relation} known inventory",
+        f"Evidence: {context.evidence_quality.value.title()}",
         context.caveat,
     ]
+
+
+def _condition_label(value: str) -> str:
+    return {
+        "developer_standard": "Developer standard",
+        "fully_renovated": "Fully renovated",
+        "needs_renovation": "Needs renovation",
+    }.get(value, value.replace("_", " ").title())
 
 
 def _listing_link(url):

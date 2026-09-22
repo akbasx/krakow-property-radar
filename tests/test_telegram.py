@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.database.models import (
     BuyerPropertyFollowup,
     ListingRecord,
+    ManualListingEnrichment,
     NotificationOutboxRecord,
     PriceHistoryRecord,
     PropertyCluster,
@@ -308,8 +310,8 @@ def test_formatter_adds_neutral_market_context_when_available(
     )
 
     assert "MARKET" in message
-    assert "12,000 PLN/m² median" in message
-    assert "evidence medium" in message
+    assert "Area median: 12,000 PLN/m²" in message
+    assert "Evidence: Medium" in message
     assert "Known-inventory comparison only; not a valuation." in message
 
 
@@ -688,6 +690,77 @@ def test_persisted_preview_default_sends_nothing(
     assert "[TEST MESSAGE]" not in output
 
 
+def test_persisted_preview_uses_effective_manual_facts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database_path, factory = _preview_database(
+        tmp_path,
+        listing_factory(
+            condition=None,
+            has_garden=None,
+            has_balcony=None,
+            has_terrace=None,
+            has_parking=None,
+        ),
+    )
+    listing_id = _only_listing_id(factory)
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        session.add(
+            ManualListingEnrichment(
+                listing_id=listing_id,
+                parking_status="confirmed",
+                construction_year=2026,
+                condition="developer_standard",
+                floor=0,
+                elevator=True,
+                balcony=True,
+                terrace=True,
+                garden=True,
+                garden_legal_status="unknown",
+                verified_at=now,
+                updated_at=now,
+            )
+        )
+    monkeypatch.setattr(telegram_preview, "_DATABASE_PATH", database_path)
+
+    preview_main(["--persisted", "--listing-id", str(listing_id)])
+
+    output = capsys.readouterr().out
+    assert "🏠 STRONG CANDIDATE" in output
+    assert "🏗️ Developer standard" in output
+    assert "🌿 Garden ✅" in output
+    assert "🌇 Balcony ✅" in output
+    assert "🏡 Terrace ✅" in output
+    assert "🛗 Elevator ✅" in output
+    assert "Condition unknown" not in output
+    assert "Outdoor-space information unknown" not in output
+
+
+@pytest.mark.parametrize(
+    ("parking", "decision", "expected"),
+    [
+        (True, FilterDecision.MATCH, "🚗 Parking ✅"),
+        (False, FilterDecision.MATCH, "🚗 Parking ❌"),
+        (None, FilterDecision.REVIEW, "🚗 Parking ❔"),
+    ],
+)
+def test_fact_strip_uses_human_readable_parking_state(
+    listing_factory: Callable[..., PropertyListing],
+    parking: bool | None,
+    decision: FilterDecision,
+    expected: str,
+) -> None:
+    message = TelegramMessageFormatter().format(
+        monitoring_result(listing_factory(has_parking=parking), decision=decision)
+    )
+
+    assert expected in message
+
+
 def test_send_test_requires_listing_id() -> None:
     with pytest.raises(SystemExit):
         preview_main(["--persisted", "--send-test"])
@@ -722,7 +795,7 @@ def test_send_test_sends_one_persisted_message_with_controls_without_db_mutation
 
     assert len(sent) == 1
     message, reply_markup = sent[0]
-    assert message.startswith("[TEST MESSAGE]\n\n")
+    assert message.startswith("[TEST MESSAGE]\n🏠 STRONG CANDIDATE")
     assert "NEW" not in message.splitlines()[0]
     assert "PRICE DROP" not in message
     assert reply_markup is not None

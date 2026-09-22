@@ -109,6 +109,7 @@ def effective_listing(session, record, listing):
             else listing.condition
         ),
         "floor": manual.floor if manual.floor is not None else listing.floor,
+        "elevator": manual.elevator if manual.elevator is not None else listing.elevator,
         "has_balcony": manual.balcony if manual.balcony is not None else listing.has_balcony,
         "has_terrace": manual.terrace if manual.terrace is not None else listing.has_terrace,
         "has_garden": manual.garden if manual.garden is not None else listing.has_garden,

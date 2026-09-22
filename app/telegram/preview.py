@@ -13,6 +13,7 @@ from app.database.conversion import record_to_listing
 from app.database.models import ListingRecord
 from app.events import detect_listing_event
 from app.filters import FilterDecision, FilterResult, HardFilterEngine
+from app.manual_enrichment import effective_listing
 from app.models.property_listing import PropertyListing
 from app.monitoring import MonitoringResult
 from app.monitoring.market_benchmark import build_market_context_service
@@ -177,7 +178,7 @@ def _get_listing_by_id(
         record = session.get(ListingRecord, listing_id)
         if record is None:
             return None
-        return record_to_listing(record)
+        return effective_listing(session, record, record_to_listing(record))
 
 
 def _followup_reply_markup(

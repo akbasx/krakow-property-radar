@@ -76,6 +76,7 @@ class PropertyListing(BaseModel):
     condition: PropertyCondition | None = None
     floor: int | None = Field(default=None, strict=True)
     total_floors: int | None = Field(default=None, gt=0, strict=True)
+    elevator: bool | None = None
 
     has_parking: bool | None = None
     parking_description: str | None = None
