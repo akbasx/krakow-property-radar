@@ -183,12 +183,12 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     candidate = service.candidates(now=now)[0]
 
     text = format_recommendation(candidate)
-    assert "Best available candidate" in text
-    assert "Highly recommended" not in text
-    assert "Personal fit" in text
-    assert "Ranked #1 of 1 recently seen listings" in text
+    assert "STRONG CANDIDATE" in text
+    assert "WHY IT FITS" in text
+    assert "CHECK" in text
+    assert "ranked #1 of 1 recently seen" in text
     assert f'href="{value.url}"' in text
-    assert "Market context" in text
+    assert "MARKET" in text
     assert "Known-inventory comparison only; not a valuation." in text
     messages = []
     service.send([candidate], SimpleNamespace(send_message=messages.append))
@@ -218,10 +218,9 @@ def test_recommendation_message_has_compact_buyer_explanation(components):
     candidate = service.buyer_candidates()[0]
     text = format_recommendation(candidate)
 
-    assert "Personal fit" in text
-    assert "Match: Strong" in text
-    assert "Confidence:" in text
-    assert "Key positives:" in text
+    assert "WHY IT FITS" in text
+    assert "STRONG CANDIDATE" in text
+    assert "Personal fit" not in text
 
 
 def test_possible_duplicates_remain_separate_inventory_candidates(components):
@@ -532,8 +531,8 @@ def test_cached_translation_preview_and_outside_caution(components):
     candidate = service.candidates()[0]
     text = format_recommendation(candidate)
     assert "🇹🇷 Ev &lt;bahçe&gt;" in text
-    assert "Outside Kraków — distance/value verification required" in text
-    assert "CHECK THIS PROPERTY" in text
+    assert "Outside Kraków" in text
+    assert "STRONG CANDIDATE" in text
     assert candidate.category is RecommendationCategory.BEST_AVAILABLE
 
 

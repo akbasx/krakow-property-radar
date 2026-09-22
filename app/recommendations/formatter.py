@@ -13,6 +13,12 @@ def format_recommendation(candidate, translated_title=None):
     score = candidate.opportunity
     location = ", ".join(p for p in (listing.district, listing.city) if p)
     best_available = candidate.category is RecommendationCategory.BEST_AVAILABLE
+    return _format_compact_recommendation(
+        candidate,
+        translated_title=translated_title,
+        location=location,
+        best_available=best_available,
+    )
     lines = [
         "🔎 CHECK THIS PROPERTY" if best_available else "⭐ CHECK THIS PROPERTY",
         "",
@@ -104,6 +110,78 @@ def _market_context_lines(context):
         )
     lines.append(context.caveat)
     return lines
+
+
+def _format_compact_recommendation(
+    candidate, *, translated_title: str | None, location: str, best_available: bool
+) -> str:
+    listing = candidate.listing
+    score = candidate.opportunity
+    assessment = candidate.buyer_assessment
+    label = (
+        assessment.recommendation_class.value.replace("_", " ")
+        if assessment is not None
+        else "WORTH REVIEWING"
+    )
+    lines = [
+        f"🏠 {label} · {score.score}/100",
+        f"📍 {escape(location)}",
+        f"🇵🇱 {escape(listing.title)}",
+        f"💰 {listing.price_pln:,} PLN",
+        f"📐 {listing.area_m2:g} m² · {listing.price_per_m2_pln:,.0f} PLN/m² "
+        f"· {listing.rooms} rooms",
+        _recommendation_facts(listing),
+    ]
+    translated = translated_title or candidate.translated_title_tr
+    if translated:
+        lines.insert(3, f"🇹🇷 {escape(translated)}")
+    value_reasons = list(assessment.positives if assessment is not None else score.reasons)
+    check_reasons = list(assessment.cautions if assessment is not None else [])
+    check_reasons.extend(score.cautions)
+    if best_available:
+        check_reasons.insert(
+            0,
+            f"Best available: ranked #{candidate.inventory_rank} "
+            f"of {candidate.inventory_total} recently seen",
+        )
+    if value_reasons:
+        lines.extend(["WHY IT FITS", *[f"• {escape(reason)}" for reason in value_reasons[:4]]])
+    if check_reasons:
+        lines.extend(["CHECK", *[f"• {escape(reason)}" for reason in check_reasons[:4]]])
+    lines.extend(_compact_market_context(candidate.market_context))
+    lines.extend([listing_link(listing.url), f"Source: {escape(listing.source.title())}"])
+    return "\n\n".join(part for part in lines if part)
+
+
+def _recommendation_facts(listing) -> str:
+    facts: list[str] = []
+    if listing.has_parking is True:
+        facts.append("Parking: yes")
+    elif listing.has_parking is False:
+        facts.append("Parking: no")
+    if listing.floor is not None:
+        facts.append(f"Floor: {listing.floor}")
+    if listing.has_garden is True:
+        facts.append("Garden")
+    if listing.has_balcony is True:
+        facts.append("Balcony")
+    if listing.has_terrace is True:
+        facts.append("Terrace")
+    if listing.construction_year is not None:
+        facts.append(f"Built {listing.construction_year}")
+    return " · ".join(facts)
+
+
+def _compact_market_context(context) -> list[str]:
+    if context is None:
+        return []
+    return [
+        "MARKET",
+        f"{context.listing_price_per_m2:,.0f} PLN/m² vs "
+        f"{context.benchmark_median_price_per_m2:,.0f} PLN/m² median "
+        f"({context.delta_percent:+.1f}%) · evidence {context.evidence_quality.value.lower()}",
+        context.caveat,
+    ]
 
 
 def _listing_link(url):

@@ -62,32 +62,29 @@ class TelegramMessageFormatter:
         self, result: MonitoringResult, heading: str, price_section: str
     ) -> str:
         listing = result.listing
+        assessment = _assessment(result)
+        if result.listing_event is not None:
+            heading = _presentation_heading(result, assessment)
         sections = [
             heading,
             f"📍 {escape(self._location(listing))}\n{self._title_section(result)}",
             price_section,
             self._core_metrics(listing),
         ]
-        optional_features = self._optional_features(listing)
-        if optional_features:
-            sections.append(optional_features)
+        fact_strip = self._fact_strip(listing, result)
+        if fact_strip:
+            sections.append(fact_strip)
         details = useful_layout_details(listing.description)
         if details:
             sections.append(
                 "Useful details\n" + "\n".join(f"• {detail}" for detail in details[:4])
             )
-        buyer_section = self._buyer_fit_section(result)
+        buyer_section = self._buyer_fit_section(result, assessment)
         if buyer_section:
             sections.append(buyer_section)
-        shortlist_section = self._shortlist_section(result)
-        if shortlist_section:
-            sections.append(shortlist_section)
         market_section = self._market_context_section(result)
         if market_section:
             sections.append(market_section)
-        review_section = self._review_section(result)
-        if review_section:
-            sections.append(review_section)
         sections.append(
             f"{listing_link(listing.url)}\n"
             f"Source: {escape(_source_name(listing.source))}"
@@ -99,6 +96,7 @@ class TelegramMessageFormatter:
         context = result.market_context
         if context is None:
             return ""
+        return _compact_market_context(context)
         lines = [
             "📊 Market context",
             f"• Listing: {context.listing_price_per_m2:,.0f} PLN/m²",
@@ -119,16 +117,18 @@ class TelegramMessageFormatter:
         return "\n".join(lines)
 
     @staticmethod
-    def _buyer_fit_section(result: MonitoringResult) -> str:
+    def _buyer_fit_section(result: MonitoringResult, assessment=None) -> str:
         opportunity = result.opportunity_score
-        if opportunity is None:
-            return ""
-        assessment = BuyerAssessmentService().assess(
-            result.listing,
-            result.filter_result,
-            opportunity,
-            result.market_context,
-        )
+        if opportunity is None and assessment is None:
+            return _decision_sections(result, None)
+        if assessment is None:
+            assessment = BuyerAssessmentService().assess(
+                result.listing,
+                result.filter_result,
+                opportunity,
+                result.market_context,
+            )
+        return _decision_sections(result, assessment)
         lines = [
             f"🎯 Buyer fit: {assessment.recommendation_class.value}",
             f"Confidence: {assessment.confidence.value}",
@@ -206,6 +206,31 @@ class TelegramMessageFormatter:
         return " • ".join(features)
 
     @staticmethod
+    def _fact_strip(listing: PropertyListing, result: MonitoringResult) -> str:
+        """Show verified listing facts; show unknown parking only for a review."""
+
+        facts: list[str] = []
+        if listing.has_parking is True:
+            facts.append("Parking: yes")
+        elif listing.has_parking is False:
+            facts.append("Parking: no")
+        elif result.filter_result.decision is FilterDecision.REVIEW:
+            facts.append("Parking: check")
+        if listing.floor is not None:
+            facts.append(f"Floor: {listing.floor}")
+        if listing.has_garden is True:
+            facts.append("Garden")
+        if listing.has_balcony is True:
+            facts.append("Balcony")
+        if listing.has_terrace is True:
+            facts.append("Terrace")
+        if listing.construction_year is not None:
+            facts.append(f"Built {listing.construction_year}")
+        if listing.condition is not None and listing.condition.value != "unknown":
+            facts.append(listing.condition.value.replace("_", " "))
+        return " · ".join(facts)
+
+    @staticmethod
     def _review_section(result: MonitoringResult) -> str:
         if result.filter_result.decision is not FilterDecision.REVIEW:
             return ""
@@ -239,6 +264,77 @@ def _clean_text(value: str) -> str:
 
 def _source_name(source: str) -> str:
     return source.replace("_", " ").title()
+
+
+def _assessment(result: MonitoringResult):
+    if result.opportunity_score is None:
+        return None
+    return BuyerAssessmentService().assess(
+        result.listing, result.filter_result, result.opportunity_score, result.market_context
+    )
+
+
+def _presentation_heading(result: MonitoringResult, assessment) -> str:
+    label = "WORTH REVIEWING"
+    if assessment is not None:
+        label = assessment.recommendation_class.value.replace("_", " ")
+    score = "" if result.opportunity_score is None else f" · {result.opportunity_score.score}/100"
+    is_new = result.listing_event and result.listing_event.event_type is ListingEventType.NEW
+    prefix = "NEW · " if is_new else ""
+    return f"🏠 {prefix}{label}{score}"
+
+
+def _decision_sections(result: MonitoringResult, assessment) -> str:
+    """Render one buyer-facing explanation for both match and review messages."""
+
+    positives = _unique_reasons(assessment.positives if assessment is not None else [])
+    cautions = list(assessment.cautions if assessment is not None else [])
+    if result.filter_result.decision is FilterDecision.REVIEW:
+        cautions.extend(
+            _present_review_reason(reason) for reason in result.filter_result.reasons
+        )
+    cautions = _unique_reasons(cautions)
+    sections: list[str] = []
+    if positives:
+        bullets = "\n".join(f"• {escape(reason)}" for reason in positives[:4])
+        sections.append("WHY IT FITS\n" + bullets)
+    if cautions:
+        sections.append("CHECK\n" + "\n".join(f"• {escape(reason)}" for reason in cautions[:4]))
+    return "\n\n".join(sections)
+
+
+def _unique_reasons(reasons) -> list[str]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for reason in reasons:
+        if not reason:
+            continue
+        display = reason.rstrip(".")
+        normalized = display.casefold()
+        if "outside krak" in normalized:
+            normalized = "outside krakow"
+        elif "parking" in normalized and "unknown" in normalized:
+            normalized = "parking unknown"
+        if normalized not in seen:
+            seen.add(normalized)
+            unique.append(display)
+    return unique
+
+
+def _compact_market_context(context) -> str:
+    """Keep comparison evidence readable without presenting it as valuation."""
+
+    direction = "below" if context.delta_percent < 0 else "above"
+    lines = [
+        "MARKET",
+        f"{context.listing_price_per_m2:,.0f} PLN/m² vs "
+        f"{context.benchmark_median_price_per_m2:,.0f} PLN/m² median "
+        f"({context.delta_percent:+.1f}%, {direction})",
+        f"{escape(context.benchmark_scope_label)} · n={context.benchmark_sample_size} · "
+        f"evidence {context.evidence_quality.value.lower()}",
+        context.caveat,
+    ]
+    return "\n".join(lines)
 
 
 def _listing_link(url: str) -> str:

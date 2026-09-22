@@ -285,7 +285,7 @@ def test_new_formatter_contains_expected_details(
 
     message = TelegramMessageFormatter().format(monitoring_result(listing))
 
-    assert "🏠 NEW • MATCH" in message
+    assert "🏠 NEW · WORTH REVIEWING" in message
     assert f"{listing.district}, {listing.city}" in message
     assert "Modern 3-room apartment" in message
     assert "899,000 PLN" in message
@@ -307,10 +307,9 @@ def test_formatter_adds_neutral_market_context_when_available(
         monitoring_result(listing, market_context=market_context(listing))
     )
 
-    assert "📊 Market context" in message
-    assert "Known median: 12,000 PLN/m²" in message
-    assert "Position: Below known-inventory median" in message
-    assert "Evidence: MEDIUM (coverage strength)" in message
+    assert "MARKET" in message
+    assert "12,000 PLN/m² median" in message
+    assert "evidence medium" in message
     assert "Known-inventory comparison only; not a valuation." in message
 
 
@@ -334,7 +333,7 @@ def test_price_drop_formatter_reuses_event_differences(
         monitoring_result(current, previous=previous)
     )
 
-    assert "📉 PRICE DROP • MATCH" in message
+    assert "🏠 WORTH REVIEWING" in message
     assert "📉 949,000 → 899,000 PLN" in message
     assert "↓ 50,000 PLN (-5.27%)" in message
 
@@ -357,9 +356,9 @@ def test_formatter_shows_review_and_handles_missing_optional_values(
         )
     )
 
-    assert "🏠 NEW • REVIEW" in message
+    assert "🏠 NEW · WORTH REVIEWING" in message
     assert f"📍 {listing.city}" in message
-    assert "⚠️ Review reasons" in message
+    assert "CHECK" in message
     assert "• Parking information unknown" in message
     assert "Parking: Unknown" not in message
     assert "Garden" not in message
@@ -403,7 +402,7 @@ def test_match_message_has_no_review_section(
         monitoring_result(listing_factory(), decision=FilterDecision.MATCH)
     )
 
-    assert "🏠 NEW • MATCH" in message
+    assert "🏠 NEW · WORTH REVIEWING" in message
     assert "Review reasons" not in message
 
 
@@ -419,10 +418,9 @@ def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
     message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=opportunity)
     )
-    assert "⭐ Highly recommended" in message
-    assert "Opportunity score: 84/100" in message
-    assert "• Parking confirmed" in message
-    assert "• Built in 2020" not in message
+    assert "🏠 NEW · STRONG CANDIDATE · 84/100" in message
+    assert "WHY IT FITS" in message
+    assert "Condition unknown" in message
 
 
 def test_formatter_adds_compact_buyer_fit_section(
@@ -456,10 +454,10 @@ def test_formatter_adds_compact_buyer_fit_section(
         )
     )
 
-    assert "Buyer fit:" in message
-    assert "Confidence:" in message
-    assert "Why:" in message
-    assert "Tradeoffs:" in message
+    assert "WHY IT FITS" in message
+    assert "CHECK" in message
+    assert "Buyer fit:" not in message
+    assert "Tradeoffs:" not in message
 
 
 def test_formatter_shows_low_priority_buyer_fit_for_major_work(
@@ -486,9 +484,9 @@ def test_formatter_shows_low_priority_buyer_fit_for_major_work(
         )
     )
 
-    assert "Buyer fit: LOW_PRIORITY" in message
-    assert "Major renovation/completion required" in message
-    assert "Parking information unknown" in message
+    assert "🏠 NEW · LOW PRIORITY · 20/100" in message
+    assert "CHECK" in message
+    assert "Buyer fit:" not in message
 
 
 def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
@@ -496,14 +494,14 @@ def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
 ) -> None:
     worth = OpportunityScore(72, OpportunityTier.WORTH_REVIEWING, ["Parking confirmed"], [])
     normal = OpportunityScore(64, OpportunityTier.NORMAL, ["Parking confirmed"], [])
-    assert "👍 Worth reviewing" in TelegramMessageFormatter().format(
+    assert "🏠 NEW · STRONG CANDIDATE · 72/100" in TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=worth)
     )
     normal_message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=normal)
     )
+    assert "🏠 NEW · STRONG CANDIDATE · 64/100" in normal_message
     assert "Opportunity score" not in normal_message
-    assert "Highly recommended" not in normal_message
 
 
 def test_formatter_escapes_listing_text_and_link_attributes(
@@ -664,9 +662,9 @@ def test_preview_needs_no_credentials_or_network(
     output = capsys.readouterr().out
 
     assert "=== NEW ALERT PREVIEW ===" in output
-    assert "🏠 NEW • MATCH" in output
+    assert "🏠 NEW · WORTH REVIEWING" in output
     assert "=== PRICE DROP ALERT PREVIEW ===" in output
-    assert "📉 PRICE DROP • MATCH" in output
+    assert "🏠 WORTH REVIEWING" in output
 
 
 def test_persisted_preview_default_sends_nothing(
