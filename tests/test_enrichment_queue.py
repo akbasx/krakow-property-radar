@@ -38,7 +38,7 @@ def test_critical_missing_uses_only_explicit_persisted_facts() -> None:
     )
 
 
-def test_known_fields_leave_only_unmodelled_elevator_unknown() -> None:
+def test_known_fields_leave_only_unknown_elevator() -> None:
     missing = critical_missing(
         listing(
             has_parking=True,
@@ -69,7 +69,7 @@ def test_apartment_without_garden_evidence_does_not_request_garden_status() -> N
 
 
 def manual(**changes):
-    values = {"garden": None, "garden_legal_status": None}
+    values = {"garden": None, "garden_legal_status": None, "elevator": None}
     values.update(changes)
     return SimpleNamespace(**values)
 
@@ -85,6 +85,27 @@ def test_manual_garden_legal_status_is_effective_for_checklist() -> None:
     assert "garden legal status" not in critical_missing(
         listing(has_garden=True), manual(garden=False, garden_legal_status=None)
     )
+
+
+def test_manual_elevator_values_resolve_apartment_checklist() -> None:
+    for elevator in (True, False):
+        assert "elevator" not in critical_missing(listing(), manual(elevator=elevator))
+
+
+def test_unknown_manual_elevator_remains_requested_for_apartment() -> None:
+    assert "elevator" in critical_missing(listing(), manual(elevator=None))
+
+
+def test_checklist_rendering_does_not_mutate_listing_or_manual_facts() -> None:
+    source = listing(has_garden=True)
+    verified = manual(elevator=True, garden=True, garden_legal_status="unknown")
+    source_before = vars(source).copy()
+    verified_before = vars(verified).copy()
+
+    critical_missing(source, verified)
+
+    assert vars(source) == source_before
+    assert vars(verified) == verified_before
 
 
 def test_display_url_prefers_direct_otodom_over_click_tracker() -> None:

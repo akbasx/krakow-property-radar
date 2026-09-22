@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
 from app.database.models import ListingRecord, ManualListingEnrichment, PropertyClusterMember
-from app.recommendations.followup import BuyerFollowupService, FollowupStatus
+from app.recommendations.followup import BuyerFollowupService, FollowupStatus, _resolve_target
 from app.recommendations.service import RecommendationService, RecommendationSettings
 from app.scoring import RecommendationClass
 
@@ -65,8 +65,11 @@ def critical_missing(listing, manual=None) -> tuple[str, ...]:
     if listing.property_type.value == "apartment":
         if listing.floor is None:
             missing.append("floor")
-        # Elevator is not normalized yet, so remains explicitly unknown for apartments.
-        missing.append("elevator")
+        # Elevator is currently a manual-only fact. Both explicit values resolve
+        # the apartment checklist; only an absent manual value remains unknown.
+        elevator = None if manual is None else manual.elevator
+        if elevator is None:
+            missing.append("elevator")
         if listing.has_balcony is None and listing.has_terrace is None:
             missing.append("balcony / terrace")
     garden = listing.has_garden if manual is None or manual.garden is None else manual.garden
@@ -113,9 +116,10 @@ def _manual_for_candidate(repository, candidate):
         record = session.get(ListingRecord, candidate.database_id)
         if record is None:
             return None
+        target = _resolve_target(session, record.id)
         return session.scalar(
             select(ManualListingEnrichment).where(
-                ManualListingEnrichment.listing_id == record.id
+                ManualListingEnrichment.listing_id == target.listing_id
             )
         )
 

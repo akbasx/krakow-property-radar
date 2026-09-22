@@ -7,6 +7,16 @@ from app.models.property_listing import PropertyCondition
 from app.recommendations.followup import _resolve_target
 
 
+def parking_status_value(status: str | None) -> bool | None:
+    """Normalize a manual parking status to the shared boolean fact model."""
+
+    return {
+        "confirmed": True,
+        "not_available": False,
+        "unknown": None,
+    }.get(status)
+
+
 def effective_listing(session, record, listing):
     """Overlay verified manual facts; explicit source conflicts remain persisted."""
 
@@ -20,11 +30,11 @@ def effective_listing(session, record, listing):
     )
     if manual is None:
         return listing
-    parking = {
-        "confirmed": True,
-        "not_available": False,
-        "unknown": None,
-    }.get(manual.parking_status, listing.has_parking)
+    parking = (
+        parking_status_value(manual.parking_status)
+        if manual.parking_status is not None
+        else listing.has_parking
+    )
     updates = {
         "has_parking": parking,
         "street": manual.address if manual.address is not None else listing.street,

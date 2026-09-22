@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
 from app.database.models import ListingRecord, ManualListingEnrichment
+from app.manual_enrichment import parking_status_value
 from app.models.property_listing import PropertyCondition
 from app.recommendations.followup import _resolve_target
 
@@ -176,7 +177,7 @@ def _render(listing, manual) -> str:
     conflicts = [
         key
         for key, value in verified.items()
-        if value is not None and source.get(key) is not None and value != source[key]
+        if _conflicts(key, source.get(key), value)
     ]
     rows = [
         f"DB {listing.id}",
@@ -190,6 +191,23 @@ def _render(listing, manual) -> str:
         ", ".join(conflicts) if conflicts else "None",
     ]
     return "\n".join(rows)
+
+
+def _conflicts(key: str, source_value, manual_value) -> bool:
+    """Compare source and manual facts in their shared semantic representation."""
+
+    if key == "parking":
+        normalized_manual = parking_status_value(manual_value)
+        return (
+            source_value is not None
+            and normalized_manual is not None
+            and source_value is not normalized_manual
+        )
+    return (
+        manual_value is not None
+        and source_value is not None
+        and manual_value != source_value
+    )
 
 
 if __name__ == "__main__":
