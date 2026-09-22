@@ -120,7 +120,7 @@ def test_keyboard_uses_buyer_facing_labels_without_changing_callbacks() -> None:
     }
 
     assert buttons["⭐ Interested"] == "fu:65:FAVORITE"
-    assert buttons["🏠 Visited"] == "fu:65:VIEWING"
+    assert buttons["📅 Book viewing"] == "fu:65:VIEWING"
     assert buttons["☎️ Contacted"] == "fu:65:CONTACTED"
     assert buttons["❓ Need info"] == "fu:65:NEEDS_INFO"
     assert buttons["🚫 Reject"] == "fu:65:REJECTED"

@@ -43,7 +43,7 @@ def build_followup_keyboard(
     _append_row(
         rows,
         (
-            ("🏠 Visited", "VIEWING", FollowupStatus.VIEWING_BOOKED),
+            ("📅 Book viewing", "VIEWING", FollowupStatus.VIEWING_BOOKED),
             ("⭐ Interested", "FAVORITE", FollowupStatus.FAVORITE),
         ),
         listing_id,
