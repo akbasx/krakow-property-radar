@@ -100,6 +100,7 @@ class GmailRunSummary:
     highly_recommended: int = 0
     worth_reviewing: int = 0
     telegram_actions: Counter[str] = field(default_factory=Counter)
+    policy_skips: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +200,12 @@ def run_gmail_batch(
                 policy_result = notification_policy.evaluate(monitoring_result)
                 if not policy_result.should_notify:
                     summary.telegram_skipped += 1
+                    summary.policy_skips.append(
+                        (
+                            f"{listing.source}:{listing.source_listing_id}",
+                            policy_result.skipped_reason or "Notification policy suppressed alert.",
+                        )
+                    )
                     continue
 
                 notification_result = notification_service.prepare(monitoring_result)

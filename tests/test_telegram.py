@@ -16,8 +16,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app.analytics import (
     BenchmarkEngine,
+    BenchmarkScope,
+    EvidenceQuality,
     InventoryObservation,
+    ListingMarketContext,
     ListingMarketContextService,
+    RelativeLabel,
 )
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.database.models import (
@@ -30,9 +34,16 @@ from app.database.models import (
 )
 from app.events import ListingEventType, detect_listing_event
 from app.filters import FilterDecision, FilterResult
-from app.models.property_listing import PropertyListing
+from app.location_classification import BuyerLocationClass
+from app.models.property_listing import PropertyCondition, PropertyListing
 from app.monitoring import MonitoringResult
-from app.scoring import OpportunityScore, OpportunityTier
+from app.scoring import (
+    BuyerAssessment,
+    OpportunityScore,
+    OpportunityTier,
+    RecommendationClass,
+    RecommendationConfidence,
+)
 from app.sources import MockSourceAdapter
 from app.telegram import (
     NotificationPolicy,
@@ -598,6 +609,318 @@ def test_policy_skips_ineligible_results(
 
     assert outcome.should_notify is False
     assert outcome.skipped_reason
+
+
+def _buyer_assessment(
+    *,
+    tier=RecommendationClass.WORTH_REVIEWING,
+    score: int = 60,
+    confidence=RecommendationConfidence.MEDIUM,
+    location=BuyerLocationClass.KRAKOW,
+    condition=PropertyCondition.UNKNOWN,
+    value_compensation: bool = False,
+) -> BuyerAssessment:
+    return BuyerAssessment(
+        personal_score=score,
+        value_adjustment=0,
+        confidence=confidence,
+        ranking_score=score,
+        recommendation_class=tier,
+        detected_condition=condition,
+        positives=(),
+        cautions=(),
+        location_class=location,
+        value_compensation_applied=value_compensation,
+    )
+
+
+def _evaluate_with_assessment(
+    monkeypatch: pytest.MonkeyPatch,
+    result: MonitoringResult,
+    assessment: BuyerAssessment,
+):
+    policy = NotificationPolicy()
+    monkeypatch.setattr(policy._buyer_assessor, "assess", lambda *args: assessment)
+    return policy.evaluate(result)
+
+
+def test_strong_new_and_price_drop_still_notify(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    current = listing_factory(street="Main Street")
+    previous = current.model_copy(update={"price_pln": current.price_pln + 20_000})
+    strong = _buyer_assessment(
+        tier=RecommendationClass.STRONG_CANDIDATE,
+        score=90,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+    )
+
+    new_result = _evaluate_with_assessment(
+        monkeypatch,
+        monitoring_result(
+            current,
+            opportunity=OpportunityScore(
+                85, OpportunityTier.HIGHLY_RECOMMENDED, [], []
+            ),
+        ),
+        strong,
+    )
+    drop_result = _evaluate_with_assessment(
+        monkeypatch,
+        monitoring_result(
+            current,
+            previous=previous,
+            opportunity=OpportunityScore(85, OpportunityTier.HIGHLY_RECOMMENDED, [], []),
+        ),
+        strong,
+    )
+
+    assert new_result.should_notify is True
+    assert drop_result.should_notify is True
+
+
+def test_worth_ready_to_contact_notifies(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        street="Lipowa 12",
+        construction_year=2020,
+        condition=PropertyCondition.MODERN,
+        has_parking=True,
+    )
+    assessment = _buyer_assessment(
+        score=60,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+    )
+
+    outcome = _evaluate_with_assessment(
+        monkeypatch,
+        monitoring_result(
+            listing, opportunity=OpportunityScore(70, OpportunityTier.WORTH_REVIEWING, [], [])
+        ),
+        assessment,
+    )
+
+    assert outcome.should_notify is True
+
+
+def test_worth_ready_to_contact_below_score_floor_stays_silent(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        street="Lipowa 12",
+        construction_year=2020,
+        condition=PropertyCondition.MODERN,
+        has_parking=True,
+    )
+    assessment = _buyer_assessment(
+        score=49,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+    )
+    result = monitoring_result(
+        listing, opportunity=OpportunityScore(70, OpportunityTier.WORTH_REVIEWING, [], [])
+    )
+
+    outcome = _evaluate_with_assessment(monkeypatch, result, assessment)
+
+    assert outcome.should_notify is False
+    assert "below the 60-point alert floor" in outcome.skipped_reason
+    assert assessment.recommendation_class is RecommendationClass.WORTH_REVIEWING
+    assert result.opportunity_score.tier is OpportunityTier.WORTH_REVIEWING
+
+
+def test_worth_needs_info_can_notify_with_multiple_strong_signals(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        street=None,
+        construction_year=2020,
+        condition=PropertyCondition.MODERN,
+        has_parking=True,
+        area_m2=75,
+        rooms=3,
+    )
+    assessment = _buyer_assessment(
+        score=71,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+    )
+
+    outcome = _evaluate_with_assessment(
+        monkeypatch,
+        monitoring_result(
+            listing, opportunity=OpportunityScore(71, OpportunityTier.WORTH_REVIEWING, [], [])
+        ),
+        assessment,
+    )
+
+    assert outcome.should_notify is True
+
+
+def test_worth_needs_info_can_notify_with_strong_supported_market_value(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        street=None,
+        construction_year=2020,
+        condition=PropertyCondition.MODERN,
+        has_parking=True,
+        area_m2=75,
+        rooms=3,
+    )
+    context = ListingMarketContext(
+        listing_id=1,
+        property_type=listing.property_type,
+        listing_price_per_m2=10_000,
+        benchmark_scope_type=BenchmarkScope.CITY,
+        benchmark_scope_label="Kraków",
+        benchmark_sample_size=20,
+        benchmark_median_price_per_m2=12_000,
+        benchmark_mean_price_per_m2=12_000,
+        delta_pln_per_m2=-2_000,
+        delta_percent=-16.7,
+        relative_label=RelativeLabel.LOWER_THAN_KNOWN_MEDIAN,
+        evidence_quality=EvidenceQuality.HIGH,
+    )
+    assessment = _buyer_assessment(
+        score=66,
+        confidence=RecommendationConfidence.MEDIUM,
+        condition=PropertyCondition.MODERN,
+        location=BuyerLocationClass.NEAR_KRAKOW,
+    )
+
+    outcome = _evaluate_with_assessment(
+        monkeypatch,
+        monitoring_result(
+            listing,
+            opportunity=OpportunityScore(71, OpportunityTier.WORTH_REVIEWING, [], []),
+            market_context=context,
+        ),
+        assessment,
+    )
+
+    assert outcome.should_notify is True
+
+
+def test_incomplete_low_end_worth_is_silent_but_remains_persistable(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(
+        street=None,
+        construction_year=None,
+        condition=None,
+        has_parking=None,
+        area_m2=60.1,
+    )
+    result = monitoring_result(
+        listing, opportunity=OpportunityScore(65, OpportunityTier.WORTH_REVIEWING, [], [])
+    )
+    assessment = _buyer_assessment(
+        score=53, confidence=RecommendationConfidence.LOW
+    )
+
+    outcome = _evaluate_with_assessment(monkeypatch, result, assessment)
+
+    assert outcome.should_notify is False
+    assert "retained in inventory" in outcome.skipped_reason
+    assert result.persistence_skipped is False
+    assert result.opportunity_score.tier is OpportunityTier.WORTH_REVIEWING
+    assert assessment.recommendation_class is RecommendationClass.WORTH_REVIEWING
+
+
+def test_parking_unknown_reduces_worth_urgency_not_filter_eligibility(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(has_parking=None, street=None)
+    result = monitoring_result(
+        listing, opportunity=OpportunityScore(70, OpportunityTier.WORTH_REVIEWING, [], [])
+    )
+    assessment = _buyer_assessment(score=68, confidence=RecommendationConfidence.LOW)
+
+    outcome = _evaluate_with_assessment(monkeypatch, result, assessment)
+
+    assert result.filter_result.decision is FilterDecision.MATCH
+    assert outcome.should_notify is False
+    assert "more buyer-critical information" in outcome.skipped_reason
+
+
+@pytest.mark.parametrize("value_compensation", [False, True])
+def test_outside_target_worth_requires_existing_value_compensation(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+    value_compensation: bool,
+) -> None:
+    listing = listing_factory(city="Myślenice", street="Rynek 1")
+    assessment = _buyer_assessment(
+        score=73,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+        location=BuyerLocationClass.OUTSIDE_TARGET_AREA,
+        value_compensation=value_compensation,
+    )
+    result = monitoring_result(
+        listing, opportunity=OpportunityScore(73, OpportunityTier.WORTH_REVIEWING, [], [])
+    )
+
+    outcome = _evaluate_with_assessment(monkeypatch, result, assessment)
+
+    assert outcome.should_notify is value_compensation
+
+
+def test_unknown_location_does_not_automatically_reject_ready_worth(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    listing = listing_factory(street="Main Street", construction_year=2020, has_parking=True)
+    assessment = _buyer_assessment(
+        score=61,
+        confidence=RecommendationConfidence.MEDIUM,
+        condition=PropertyCondition.MODERN,
+        location=BuyerLocationClass.UNKNOWN,
+    )
+    result = monitoring_result(
+        listing, opportunity=OpportunityScore(68, OpportunityTier.WORTH_REVIEWING, [], [])
+    )
+
+    assert _evaluate_with_assessment(monkeypatch, result, assessment).should_notify is True
+
+
+def test_price_drop_can_alert_worth_when_current_facts_pass_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    current = listing_factory(
+        street="Lipowa 12",
+        construction_year=2020,
+        condition=PropertyCondition.MODERN,
+        has_parking=True,
+    )
+    previous = current.model_copy(update={"price_pln": current.price_pln + 25_000})
+    assessment = _buyer_assessment(
+        score=66,
+        confidence=RecommendationConfidence.HIGH,
+        condition=PropertyCondition.MODERN,
+    )
+    result = monitoring_result(
+        current,
+        previous=previous,
+        opportunity=OpportunityScore(71, OpportunityTier.WORTH_REVIEWING, [], []),
+    )
+
+    outcome = _evaluate_with_assessment(monkeypatch, result, assessment)
+
+    assert result.listing_event.event_type is ListingEventType.PRICE_DROP
+    assert outcome.should_notify is True
 
 
 @dataclass

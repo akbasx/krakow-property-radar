@@ -23,7 +23,7 @@ from app.events import ListingEventType
 from app.filters import FilterDecision, HardFilterEngine
 from app.gmail import GmailEmailIngestionProvider, ParsedEmailResult
 from app.gmail.parsers import OtodomEmailParser
-from app.models.property_listing import PropertyListing
+from app.models.property_listing import PropertyCondition, PropertyListing
 from app.monitoring.gmail_runner import (
     DEFAULT_GMAIL_QUERY,
     parse_runner_arguments,
@@ -92,7 +92,7 @@ def test_new_match_and_review_notify(
     filter_engine: HardFilterEngine,
     listing_factory: Callable[..., PropertyListing],
 ) -> None:
-    _, listing_repository = repository
+    engine, listing_repository = repository
     sender = FakeTelegramSender()
     notification_service = TelegramNotificationService(sender)
     match = listing_factory(source_listing_id="match", has_parking=True)
@@ -109,8 +109,16 @@ def test_new_match_and_review_notify(
     assert summary.event_counts[ListingEventType.NEW] == 2
     assert summary.filter_counts[FilterDecision.MATCH] == 1
     assert summary.filter_counts[FilterDecision.REVIEW] == 1
-    assert summary.telegram_sent == 2
-    assert len(sender.messages) == 2
+    assert summary.telegram_sent == 1
+    assert len(sender.messages) == 1
+    assert listing_repository.get_listing("mock", "review") is not None
+    assert len(_outbox_rows(engine)) == 1
+    assert summary.policy_skips == [
+        (
+            "mock:review",
+            "WORTH_REVIEWING retained in inventory; more buyer-critical information is needed.",
+        )
+    ]
 
 
 def test_runner_counts_shortlist_tiers(
@@ -170,10 +178,10 @@ def test_repeated_listing_is_unchanged_without_duplicate_send(
     assert second.event_counts[ListingEventType.UNCHANGED] == 1
     assert second.telegram_sent == 0
     assert second.telegram_skipped == 1
-    assert len(sender.messages) == 1
+    assert len(sender.messages) == 0
 
 
-def test_price_drop_review_notifies_but_increase_skips(
+def test_price_drop_review_with_unknown_parking_is_silent_and_increase_skips(
     repository: tuple[Engine, ListingRepository],
     filter_engine: HardFilterEngine,
     listing_factory: Callable[..., PropertyListing],
@@ -214,7 +222,8 @@ def test_price_drop_review_notifies_but_increase_skips(
     )
 
     assert drop.event_counts[ListingEventType.PRICE_DROP] == 1
-    assert drop.telegram_sent == 1
+    assert drop.telegram_sent == 0
+    assert drop.telegram_skipped == 1
     assert increase.event_counts[ListingEventType.PRICE_INCREASE] == 1
     assert increase.telegram_sent == 0
     assert increase.telegram_skipped == 1
@@ -322,7 +331,8 @@ def test_dry_run_reads_state_without_database_or_telegram_mutation(
     assert repository.reads == 1
     assert repository.writes == 0
     assert summary.event_counts[ListingEventType.NEW] == 1
-    assert summary.dry_run_results[0].would_notify is True
+    assert summary.dry_run_results[0].would_notify is False
+    assert "more buyer-critical information" in summary.dry_run_results[0].telegram_reason
     assert summary.telegram_sent == 0
 
 
@@ -442,7 +452,8 @@ def test_confirmed_duplicate_new_is_suppressed_but_possible_is_not(
     possible_result = possible_summary.dry_run_results[0]
     assert possible_result.confirmed_cluster_id is None
     assert possible_result.possible_duplicate_ids
-    assert possible_result.telegram_action == "WOULD_SEND"
+    assert possible_result.telegram_action == "SILENT"
+    assert "retained in inventory" in possible_result.telegram_reason
 
 
 def test_repeated_dry_run_is_identical_and_does_not_call_notification_service(
@@ -677,7 +688,19 @@ def test_low_priority_becoming_worth_on_price_drop_can_notify(
     )
     listing_repository.upsert_observation(low_priority)
     improved = low_priority.model_copy(
-        update={"price_pln": 850_000, "has_parking": True, "has_garden": False}
+        update={
+            "price_pln": 850_000,
+            "area_m2": 61.0,
+            "rooms": 3,
+            "city": "Wieliczka",
+            "street": "Lipowa 12",
+            "construction_year": 2010,
+            "condition": PropertyCondition.DEVELOPER_STANDARD,
+            "has_parking": True,
+            "has_garden": True,
+            "has_terrace": True,
+            "has_balcony": True,
+        }
     )
     sender = FakeTelegramSender()
 
