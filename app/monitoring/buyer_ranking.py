@@ -8,14 +8,16 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
+from app.monitoring.duplicate_clusters import find_possible_candidates
 from app.normalize import useful_layout_details
 from app.recommendations.service import RecommendationService, RecommendationSettings
 from app.scoring import RecommendationClass
 
 
-def format_buyer_ranking(candidates) -> str:
+def format_buyer_ranking(candidates, *, possible_context=None) -> str:
     """Render buyer fit evidence without triggering delivery or translation."""
 
+    possible_context = possible_context or {}
     lines = [
         "=== BUYER RANKING: STRONGEST CURRENTLY KNOWN HOMES ===",
         "Known-inventory evidence only; availability and exact details require checking.",
@@ -37,14 +39,15 @@ def format_buyer_ranking(candidates) -> str:
             continue
         lines.extend(["", f"=== {header} ==="])
         for candidate in grouped:
-            lines.extend(_candidate_lines(candidate, rank))
+            review_ids = possible_context.get(candidate.database_id, ())
+            lines.extend(_candidate_lines(candidate, rank, review_ids))
             rank += 1
     if len(lines) == 2:
         lines.append("No current buyer-ranking candidates in recent known inventory.")
     return "\n".join(lines)
 
 
-def _candidate_lines(candidate, rank: int) -> list[str]:
+def _candidate_lines(candidate, rank: int, review_ids: tuple[int, ...]) -> list[str]:
     listing = candidate.listing
     assessment = candidate.buyer_assessment
     assert assessment is not None
@@ -57,7 +60,10 @@ def _candidate_lines(candidate, rank: int) -> list[str]:
         f"confidence {assessment.confidence.value}",
         f"Listing: DB {candidate.database_id} | {listing.source}:"
         f"{listing.source_listing_id}",
-        _cluster_summary(candidate.confirmed_cluster_size, candidate.possible_duplicate_ids),
+        _cluster_summary(
+            candidate.confirmed_cluster_size,
+            tuple(sorted(set(candidate.possible_duplicate_ids) | set(review_ids))),
+        ),
         f"{listing.property_type.value.title()} | {location}",
         listing.title,
         f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
@@ -93,7 +99,7 @@ def _cluster_summary(cluster_size: int, possible_duplicate_ids: tuple[int, ...])
         return f"Duplicate context: confirmed cluster representative ({cluster_size} sources)"
     if possible_duplicate_ids:
         values = ", ".join(str(value) for value in possible_duplicate_ids)
-        return f"Duplicate context: POSSIBLE overlap suppressed for DB {values}"
+        return f"Duplicate context: POSSIBLE overlap with DB {values} (not confirmed)"
     return "Duplicate context: no confirmed cross-source duplicate"
 
 
@@ -123,7 +129,22 @@ def main(argv=None) -> int:
             load_search_profile("config/search_profile.yaml"),
             RecommendationSettings.from_environment(),
         )
-        print(format_buyer_ranking(service.buyer_ranking_candidates(limit=args.limit)))
+        candidates = service.buyer_ranking_candidates(limit=args.limit)
+        candidate_ids = {candidate.database_id for candidate in candidates}
+        context: dict[int, set[int]] = {}
+        if candidate_ids:
+            for pair in find_possible_candidates(
+                repository, listing_id=None, listing_ids=candidate_ids, min_score=75
+            ):
+                first, second = pair.listing_a.database_id, pair.listing_b.database_id
+                if first in candidate_ids:
+                    context.setdefault(first, set()).add(second)
+                if second in candidate_ids:
+                    context.setdefault(second, set()).add(first)
+        print(format_buyer_ranking(
+            candidates,
+            possible_context={key: tuple(sorted(values)) for key, values in context.items()},
+        ))
         return 0
     finally:
         engine.dispose()

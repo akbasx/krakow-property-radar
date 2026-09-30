@@ -15,7 +15,7 @@ from app.database.models import (
     PropertyCluster,
     PropertyClusterMember,
 )
-from app.deduplication import MatchType
+from app.deduplication import MatchType, compare_listings
 from app.recommendations.buyer_comparison import select_buyer_shortlist
 from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.scoring import RecommendationClass
@@ -116,6 +116,38 @@ def test_confirmed_cluster_shares_one_physical_followup_but_unclustered_stays_in
     assert service.get(third).status is FollowupStatus.NEW
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(BuyerPropertyFollowup)) == 1
+    engine.dispose()
+
+
+def test_same_source_possible_duplicates_keep_independent_followups(tmp_path: Path) -> None:
+    engine, factory, repository, service = make_service(tmp_path)
+    first = MockSourceAdapter().fetch_listings()[0].model_copy(update={
+        "source": "otodom",
+        "source_listing_id": "unit-a",
+        "title": "Four rooms with garage promotion",
+        "city": "Krakow",
+        "district": None,
+        "street": None,
+        "floor": None,
+        "construction_year": None,
+        "description": "Pradnik Bialy, Krakow, malopolskie\nListing details",
+        "area_m2": 60.12,
+        "price_pln": 808_300,
+        "rooms": 4,
+    })
+    second = first.model_copy(update={
+        "source_listing_id": "unit-b",
+        "area_m2": 60.15,
+        "price_pln": 808_450,
+    })
+    assert compare_listings(first, second).match_type is MatchType.POSSIBLE
+    repository.upsert_observation(first)
+    repository.upsert_observation(second)
+    with factory() as session:
+        ids = session.scalars(select(ListingRecord.id).order_by(ListingRecord.id)).all()
+    service.set_status(ids[0], FollowupStatus.FAVORITE)
+    assert service.get(ids[0]).status is FollowupStatus.FAVORITE
+    assert service.get(ids[1]).status is FollowupStatus.NEW
     engine.dispose()
 
 

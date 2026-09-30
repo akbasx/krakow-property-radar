@@ -54,6 +54,11 @@ def test_report_includes_decision_evidence_and_cluster_context():
     assert "Condition unknown" in text
     assert "confirmed cluster representative (2 sources)" in text
 
+    candidate.confirmed_cluster_size = 1
+    review_text = format_buyer_ranking([candidate], possible_context={7: (8, 9)})
+    assert "POSSIBLE overlap with DB 8, 9 (not confirmed)" in review_text
+    assert "no confirmed cross-source duplicate" not in review_text
+
 
 def test_report_handles_no_useful_candidates():
     assert "No current buyer-ranking candidates" in format_buyer_ranking([])

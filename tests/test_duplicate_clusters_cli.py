@@ -84,3 +84,33 @@ def test_existing_cluster_cli_default_still_runs(tmp_path, monkeypatch, capsys) 
     assert main([]) == 0
     assert capsys.readouterr().out == ""
     engine.dispose()
+
+
+def test_same_source_possible_audit_is_read_only(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    data_directory = tmp_path / "data"
+    data_directory.mkdir()
+    engine = create_database_engine(f"sqlite:///{data_directory / 'property_radar.db'}")
+    initialize_database(engine)
+    repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
+    first, _ = _possible_pair()
+    first = first.model_copy(update={
+        "description": "Pradnik Bialy, Krakow, malopolskie\nListing details",
+    })
+    second = first.model_copy(update={
+        "source_listing_id": "another-unit",
+        "area_m2": 60.82,
+        "price_pln": 842_600,
+    })
+    repository.upsert_observation(first, observed_at=first.fetched_at)
+    repository.upsert_observation(second, observed_at=second.fetched_at)
+    with repository.session_factory() as session:
+        before = session.scalar(select(func.count()).select_from(ListingRecord))
+
+    assert main(["--possible", "--listing-id", "1", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["candidate_count"] == 1
+    assert payload["candidates"][0]["assessment"]["match_type"] == "POSSIBLE"
+    with repository.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(ListingRecord)) == before
+    engine.dispose()

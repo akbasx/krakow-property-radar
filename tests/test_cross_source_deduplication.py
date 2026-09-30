@@ -18,6 +18,7 @@ from app.deduplication import (
     build_reconciliation_plan,
     compare_listings,
     find_possible_duplicates,
+    group_possible_duplicates,
     select_representative,
 )
 from app.events import ListingEventType, detect_listing_event
@@ -319,6 +320,72 @@ def snapshot(database_id, value):
     return ListingSnapshot(database_id, value, NOW)
 
 
+def same_source_review_pair():
+    first = listing(
+        source="otodom",
+        source_listing_id="unit-a",
+        title="Four rooms with garage promotion",
+        city="Krakow",
+        district=None,
+        street=None,
+        floor=None,
+        construction_year=None,
+        description="Pradnik Bialy, Krakow, malopolskie\nListing details",
+        area_m2=60.12,
+        price_pln=808_300,
+        rooms=4,
+    )
+    second = first.model_copy(update={
+        "source_listing_id": "unit-b",
+        "area_m2": 60.15,
+        "price_pln": 808_450,
+    })
+    return first, second
+
+
+def test_same_source_listing_id_remains_exact() -> None:
+    first, _ = same_source_review_pair()
+    changed_price = first.model_copy(update={"price_pln": 810_000})
+    assessment = compare_listings(first, changed_price)
+    assert assessment.match_type is MatchType.EXACT
+    assert assessment.auto_cluster
+
+
+def test_same_source_similar_units_are_review_only_and_not_suppressed(tmp_path) -> None:
+    first, second = same_source_review_pair()
+    assessment = compare_listings(first, second)
+    assert assessment.match_type is MatchType.POSSIBLE
+    assert assessment.score >= 75
+    assert not assessment.auto_cluster
+    snapshots = [snapshot(1, first), snapshot(2, second)]
+    assert len(find_possible_duplicates(snapshots)) == 1
+    assert [len(group) for group in group_possible_duplicates(snapshots)] == [1, 1]
+    engine, repo = repository(tmp_path)
+    repo.upsert_observation(first, observed_at=NOW)
+    repo.upsert_observation(second, observed_at=NOW)
+    groups = ClusterService(repo.session_factory).rebuild(apply=True)
+    assert [len(group) for group in groups] == [1, 1]
+    engine.dispose()
+
+
+def test_same_development_different_floor_or_outdoor_facts_do_not_merge() -> None:
+    first, second = same_source_review_pair()
+    different_floor = second.model_copy(update={"floor": 2})
+    first_floor = first.model_copy(update={"floor": 1})
+    assert compare_listings(first_floor, different_floor).match_type is MatchType.NO_MATCH
+    different_garden = second.model_copy(update={"has_garden": False})
+    with_garden = first.model_copy(update={"has_garden": True})
+    assert compare_listings(with_garden, different_garden).match_type is MatchType.NO_MATCH
+
+
+def test_close_price_and_area_without_title_or_location_is_not_same_source_evidence() -> None:
+    first, second = same_source_review_pair()
+    different_title = second.model_copy(update={"title": "Other project"})
+    missing_location = second.model_copy(update={"description": "No location"})
+    assert compare_listings(first, different_title).match_type is MatchType.NO_MATCH
+    assert compare_listings(first, missing_location).match_type is MatchType.NO_MATCH
+
+
 def test_possible_candidate_discovery_is_cross_source_and_deduplicated() -> None:
     first = listing(floor=None, construction_year=None, district=None)
     second = counterpart(floor=None, construction_year=None, district=None)
@@ -392,6 +459,11 @@ def test_possible_discovery_orders_by_score_and_filters_listing_and_minimum() ->
         ]
     )
     assert [item.assessment.score for item in candidates] == [75, 71]
+    scoped = find_possible_duplicates(
+        [snapshot(1, high_a), snapshot(2, high_b), snapshot(3, low_a), snapshot(4, low_b)],
+        listing_ids={1},
+    )
+    assert [(item.listing_a.database_id, item.listing_b.database_id) for item in scoped] == [(1, 2)]
     assert len(find_possible_duplicates(
         [snapshot(1, high_a), snapshot(2, high_b)], listing_id=1
     )) == 1

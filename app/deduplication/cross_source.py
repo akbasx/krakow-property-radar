@@ -22,6 +22,8 @@ from app.models.property_listing import PropertyListing
 AUTO_CLUSTER_MIN_SCORE = 70
 AREA_TOLERANCE_M2 = 0.5
 PRICE_RELATIVE_TOLERANCE = 0.02
+SAME_SOURCE_REVIEW_AREA_TOLERANCE_M2 = 0.2
+SAME_SOURCE_REVIEW_PRICE_TOLERANCE = 0.01
 POSSIBLE_DUPLICATE_GUARD_SCORE = 75
 _TITLE_NOISE = {
     "apartament", "dom", "mieszkanie", "na", "nowe", "oferta", "pokoj", "pokoje",
@@ -107,10 +109,11 @@ def normalize_text(value: str) -> str:
 def compare_listings(a: PropertyListing, b: PropertyListing) -> DuplicateAssessment:
     """Compare two source records using tight structured tolerances."""
 
+    if a.source == b.source and a.source_listing_id == b.source_listing_id:
+        return DuplicateAssessment(MatchType.EXACT, 100, ("same source listing ID",), ())
+    same_source = a.source == b.source
     conflicts: list[str] = []
     evidence: list[str] = []
-    if a.source == b.source and a.source_listing_id != b.source_listing_id:
-        conflicts.append("distinct identities from the same source")
     if a.property_type is not b.property_type:
         conflicts.append("property type differs")
     if normalize_text(a.city) != normalize_text(b.city):
@@ -130,6 +133,13 @@ def compare_listings(a: PropertyListing, b: PropertyListing) -> DuplicateAssessm
         conflicts.append("construction year differs")
     if a.street and b.street and _normalize_street(a.street) != _normalize_street(b.street):
         conflicts.append("street differs")
+    if same_source:
+        if a.district and b.district and normalize_text(a.district) != normalize_text(b.district):
+            conflicts.append("district differs")
+        for field in ("has_parking", "has_garden", "has_balcony", "has_terrace"):
+            first, second = getattr(a, field), getattr(b, field)
+            if first is not None and second is not None and first != second:
+                conflicts.append(f"{field} differs")
     if conflicts:
         return DuplicateAssessment(MatchType.NO_MATCH, 0, (), tuple(conflicts))
 
@@ -180,6 +190,23 @@ def compare_listings(a: PropertyListing, b: PropertyListing) -> DuplicateAssessm
         score += min(10, len(shared_tokens) * 2)
         evidence.append("shared distinctive title terms")
 
+    if same_source:
+        location = _shared_visible_location(a, b)
+        if not (
+            location
+            and normalize_text(a.title) == normalize_text(b.title)
+            and len(shared_tokens) >= 2
+            and area_difference <= SAME_SOURCE_REVIEW_AREA_TOLERANCE_M2
+            and price_delta <= SAME_SOURCE_REVIEW_PRICE_TOLERANCE
+        ):
+            return DuplicateAssessment(
+                MatchType.NO_MATCH, 0, (), ("distinct identities from the same source",)
+            )
+        evidence.extend(("same visible location", "same normalized title"))
+        # Distinct same-source IDs may be separate units in one development.
+        # They are review context only, regardless of the similarity score.
+        return DuplicateAssessment(MatchType.POSSIBLE, min(score + 12, 100), tuple(evidence), ())
+
     if same_street and score >= 85:
         match_type = MatchType.EXACT
     elif score >= AUTO_CLUSTER_MIN_SCORE and has_independent_identity_signal:
@@ -204,12 +231,28 @@ def _normalize_street(value: str) -> str:
     return re.sub(r"^ul\s+", "", normalize_text(value))
 
 
+def _shared_visible_location(a: PropertyListing, b: PropertyListing) -> str | None:
+    """Use only a clear listing-location line, never arbitrary description text."""
+
+    def location_line(listing: PropertyListing) -> str | None:
+        line = (listing.description or "").split("\n", 1)[0].strip()
+        normalized = normalize_text(line)
+        if "," not in line or len(line) > 160 or normalize_text(listing.city) not in normalized:
+            return None
+        return normalized
+
+    first, second = location_line(a), location_line(b)
+    return first if first and first == second else None
+
+
 def find_possible_duplicates(
     listings: list[ListingSnapshot],
     *,
     cluster_ids_by_listing_id: Mapping[int, int] | None = None,
     listing_id: int | None = None,
+    listing_ids: set[int] | None = None,
     min_score: int = 0,
+    include_same_source: bool = True,
 ) -> list[PossibleDuplicateCandidate]:
     """Return review-only POSSIBLE pairs from a coarse, deterministic prefilter."""
 
@@ -218,10 +261,16 @@ def find_possible_duplicates(
     ordered = sorted(listings, key=lambda item: item.database_id)
     for index, first in enumerate(ordered):
         for second in ordered[index + 1:]:
+            if listing_ids is not None and not (
+                first.database_id in listing_ids or second.database_id in listing_ids
+            ):
+                continue
             if listing_id is not None and listing_id not in {
                 first.database_id,
                 second.database_id,
             }:
+                continue
+            if not include_same_source and first.listing.source == second.listing.source:
                 continue
             if not _is_possible_prefilter_match(first.listing, second.listing):
                 continue
@@ -262,7 +311,9 @@ def group_possible_duplicates(
 ) -> list[list[ListingSnapshot]]:
     """Build transient complete-link groups from high-similarity POSSIBLE pairs."""
 
-    pairs = find_possible_duplicates(listings, min_score=min_score)
+    pairs = find_possible_duplicates(
+        listings, min_score=min_score, include_same_source=False
+    )
     compatible = {
         frozenset((pair.listing_a.database_id, pair.listing_b.database_id))
         for pair in pairs
@@ -287,8 +338,6 @@ def group_possible_duplicates(
 def _is_possible_prefilter_match(a: PropertyListing, b: PropertyListing) -> bool:
     """Avoid full comparison for records that cannot become useful review pairs."""
 
-    if a.source == b.source:
-        return False
     if a.property_type is not b.property_type:
         return False
     if normalize_text(a.city) != normalize_text(b.city):
@@ -296,6 +345,15 @@ def _is_possible_prefilter_match(a: PropertyListing, b: PropertyListing) -> bool
     if a.rooms != b.rooms or abs(a.area_m2 - b.area_m2) > AREA_TOLERANCE_M2:
         return False
     price_delta = abs(a.price_pln - b.price_pln) / max(a.price_pln, b.price_pln)
+    if a.source == b.source:
+        return (
+            a.source_listing_id != b.source_listing_id
+            and abs(a.area_m2 - b.area_m2) <= SAME_SOURCE_REVIEW_AREA_TOLERANCE_M2
+            and price_delta <= SAME_SOURCE_REVIEW_PRICE_TOLERANCE
+            and bool(_shared_visible_location(a, b))
+            and normalize_text(a.title) == normalize_text(b.title)
+            and len(_distinctive_title_tokens(a.title)) >= 2
+        )
     return price_delta <= 0.03
 
 

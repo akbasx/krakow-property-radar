@@ -65,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_confirmed_audit(audits, as_json=arguments.json)
             return 0
         if arguments.possible:
-            candidates = _find_possible_candidates(
+            candidates = find_possible_candidates(
                 repository,
                 listing_id=arguments.listing_id,
                 min_score=arguments.min_score,
@@ -150,7 +150,13 @@ def _inspect_listing(repository, listing_id: int) -> None:
         )
 
 
-def _find_possible_candidates(repository, *, listing_id: int | None, min_score: int):
+def find_possible_candidates(
+    repository,
+    *,
+    listing_id: int | None,
+    min_score: int,
+    listing_ids: set[int] | None = None,
+):
     """Load detached rows and compute review candidates without database mutation."""
 
     with repository.session_factory() as session:
@@ -178,6 +184,7 @@ def _find_possible_candidates(repository, *, listing_id: int | None, min_score: 
         snapshots,
         cluster_ids_by_listing_id=cluster_ids_by_listing_id,
         listing_id=listing_id,
+        listing_ids=listing_ids,
         min_score=min_score,
     )
 
