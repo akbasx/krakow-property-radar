@@ -9,6 +9,7 @@ import pytest
 
 from app.config_loader import load_search_profile
 from app.filters import FilterDecision, FilterResult
+from app.location_classification import BuyerLocationClass, classify_buyer_location
 from app.models.property_listing import PropertyListing
 from app.scoring import (
     DEFAULT_SHORTLIST_THRESHOLD,
@@ -109,7 +110,7 @@ def test_outside_city_uncertainty_and_area_alone_cannot_reach_top_tier(
     scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
 ) -> None:
     listing = listing_factory(
-        city="Wieliczka",
+        city="Myślenice",
         district=None,
         price_pln=900_000,
         area_m2=500.0,
@@ -119,7 +120,8 @@ def test_outside_city_uncertainty_and_area_alone_cannot_reach_top_tier(
     )
     result = score(scorer, listing)
     assert result.tier is not OpportunityTier.HIGHLY_RECOMMENDED
-    assert "Outside Kraków — value advantage not yet verified" in result.cautions
+    assert result.score <= 79
+    assert any("Outside Kraków" in caution for caution in result.cautions)
 
 
 @pytest.mark.parametrize(
@@ -267,7 +269,7 @@ def test_major_work_condition_remains_low_priority_despite_large_area(
     assert "Major renovation/completion required" in assessment.cautions
 
 
-def test_outside_city_is_tradeoff_not_automatic_strong_candidate_block(
+def test_near_krakow_is_acceptable_and_can_remain_strong(
     scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
 ) -> None:
     assessor = BuyerAssessmentService()
@@ -286,4 +288,141 @@ def test_outside_city_is_tradeoff_not_automatic_strong_candidate_block(
 
     assert assessment.ranking_score >= 75
     assert assessment.recommendation_class.value == "STRONG_CANDIDATE"
-    assert "Outside Kraków" in assessment.cautions
+    assert assessment.location_class is BuyerLocationClass.NEAR_KRAKOW
+    assert assessment.location_penalty == 0
+    assert "Near Kraków (approximate locality band)" in assessment.positives
+
+
+@pytest.mark.parametrize(
+    ("city", "expected"),
+    [
+        ("Kraków", BuyerLocationClass.KRAKOW),
+        ("Rząska", BuyerLocationClass.NEAR_KRAKOW),
+        ("Wieliczka", BuyerLocationClass.NEAR_KRAKOW),
+        ("Libertów", BuyerLocationClass.NEAR_KRAKOW),
+        ("Radwanowice", BuyerLocationClass.OUTSIDE_TARGET_AREA),
+        ("Gorzków", BuyerLocationClass.OUTSIDE_TARGET_AREA),
+        ("Kłaj", BuyerLocationClass.OUTSIDE_TARGET_AREA),
+        ("Myślenice", BuyerLocationClass.OUTSIDE_TARGET_AREA),
+        ("Mników", BuyerLocationClass.OUTSIDE_TARGET_AREA),
+        ("Osieczany", BuyerLocationClass.UNKNOWN),
+        ("unmapped locality", BuyerLocationClass.UNKNOWN),
+    ],
+)
+def test_project_locality_bands_are_explicit_and_conservative(city, expected) -> None:
+    assert classify_buyer_location(city, "Kraków").category is expected
+
+
+def test_krakow_locality_map_is_not_reused_for_another_profile_city() -> None:
+    assert classify_buyer_location("Wieliczka", "Warszawa").category is BuyerLocationClass.UNKNOWN
+
+
+def test_krakow_and_preferred_district_keep_existing_location_benefit(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    assessor = BuyerAssessmentService(scorer.profile)
+    listing = listing_factory(city="Kraków", district="Dębniki", has_parking=True)
+    result = score(scorer, listing)
+    assessment = assessor.assess(
+        listing,
+        FilterResult(FilterDecision.MATCH, listing, []),
+        result,
+        None,
+    )
+
+    assert assessment.location_class is BuyerLocationClass.KRAKOW
+    assert assessment.location_penalty == 0
+    assert "Preferred Kraków area" in result.reasons
+    assert "Preferred Kraków area" in assessment.positives
+    assert assessment.recommendation_class.value == "STRONG_CANDIDATE"
+
+
+def test_outside_low_market_evidence_cannot_be_compensated_by_price_and_area(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
+    from app.models.property_listing import PropertyCondition
+
+    listing = listing_factory(
+        city="Myślenice",
+        price_pln=300_000,
+        area_m2=200.0,
+        has_parking=True,
+        has_garden=True,
+        construction_year=2025,
+        condition=PropertyCondition.MODERN,
+    )
+    context = SimpleNamespace(
+        evidence_quality=EvidenceQuality.LOW,
+        relative_label=RelativeLabel.LOWER_THAN_KNOWN_MEDIAN,
+        sensitivity_material=False,
+    )
+    assessment = BuyerAssessmentService(scorer.profile).assess(
+        listing,
+        FilterResult(FilterDecision.REVIEW, listing, []),
+        score(scorer, listing),
+        context,
+    )
+
+    assert assessment.location_penalty == 15
+    assert assessment.value_compensation_applied is False
+    assert assessment.recommendation_class.value == "LOW_PRIORITY"
+
+
+def test_high_local_market_evidence_and_two_fit_signals_allow_review_not_strong(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
+    from app.models.property_listing import PropertyCondition
+
+    listing = listing_factory(
+        city="Myślenice",
+        price_pln=300_000,
+        area_m2=200.0,
+        has_parking=True,
+        has_garden=True,
+        construction_year=2025,
+        condition=PropertyCondition.MODERN,
+    )
+    context = SimpleNamespace(
+        evidence_quality=EvidenceQuality.HIGH,
+        relative_label=RelativeLabel.LOWER_THAN_KNOWN_MEDIAN,
+        sensitivity_material=False,
+    )
+    assessment = BuyerAssessmentService(scorer.profile).assess(
+        listing,
+        FilterResult(FilterDecision.REVIEW, listing, []),
+        score(scorer, listing),
+        context,
+    )
+
+    assert assessment.value_compensation_applied is True
+    assert assessment.recommendation_class.value == "WORTH_REVIEWING"
+
+    context.sensitivity_material = True
+    sensitive_assessment = BuyerAssessmentService(scorer.profile).assess(
+        listing,
+        FilterResult(FilterDecision.REVIEW, listing, []),
+        score(scorer, listing),
+        context,
+    )
+    assert sensitive_assessment.value_compensation_applied is False
+    assert sensitive_assessment.recommendation_class.value == "LOW_PRIORITY"
+
+
+def test_unknown_location_lowers_confidence_without_rejection_or_nearby_credit(
+    scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    listing = listing_factory(city="Unmapped Hamlet", has_parking=True)
+    assessment = BuyerAssessmentService(scorer.profile).assess(
+        listing,
+        FilterResult(FilterDecision.REVIEW, listing, []),
+        score(scorer, listing),
+        None,
+    )
+
+    assert assessment.location_class is BuyerLocationClass.UNKNOWN
+    assert assessment.location_penalty == 5
+    assert assessment.confidence.value == "MEDIUM"
+    assert not any("Near Kraków" in positive for positive in assessment.positives)
+    assert any("distance from Kraków is unverified" in item for item in assessment.cautions)

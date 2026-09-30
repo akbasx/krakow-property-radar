@@ -74,6 +74,10 @@ def _candidate_lines(candidate, rank: int, review_ids: tuple[int, ...]) -> list[
         f"Detected condition: {assessment.detected_condition.value}",
         f"Personal fit: {assessment.personal_score}/100 | "
         f"ranking score: {assessment.ranking_score}/100",
+        f"Location audit: normalized={assessment.location_normalized_locality or 'unknown'} | "
+        f"class={assessment.location_class.value} | penalty={assessment.location_penalty} | "
+        f"value compensation={'yes' if assessment.value_compensation_applied else 'no'} | "
+        f"{assessment.location_evidence or 'no location evidence'}",
         f"Useful details: {details or 'none explicitly stated'}",
         _market_summary(candidate.market_context),
         f"Why: {'; '.join(assessment.positives[:5]) or 'No positive evidence recorded'}",

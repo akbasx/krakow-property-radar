@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.location_classification import BuyerLocationClass, classify_buyer_location
 from app.models.property_listing import PropertyListing
 from app.models.search_profile import SearchProfile
 
@@ -38,15 +39,24 @@ class HardFilterEngine:
             rejection_reasons.append(
                 f"Transaction type must be {self.profile.transaction.type.value}."
             )
-        city_is_outside_profile = (
-            listing.city.casefold() != self.profile.location.city.casefold()
-        )
+        location = classify_buyer_location(listing.city, self.profile.location.city)
+        city_is_outside_profile = location.category is not BuyerLocationClass.KRAKOW
         if city_is_outside_profile and not self.profile.location.outside_city_allowed:
             rejection_reasons.append(f"City must be {self.profile.location.city}.")
-        elif city_is_outside_profile:
+        elif location.category is BuyerLocationClass.NEAR_KRAKOW:
+            review_reasons.append(
+                "Location is near the preferred city by approximate locality mapping; "
+                f"an exact {self.profile.location.radius_km:g} km distance is unavailable."
+            )
+        elif location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
+            review_reasons.append(
+                "Location is outside the approximate target area; "
+                "value evidence is required for buyer review."
+            )
+        elif location.category is BuyerLocationClass.UNKNOWN:
             review_reasons.append(
                 "Listing is outside the preferred city; "
-                f"the {self.profile.location.radius_km:g} km radius is not yet verified."
+                "distance is not classified from local evidence."
             )
         if listing.price_pln > self.profile.price.hard_max_pln:
             rejection_reasons.append(

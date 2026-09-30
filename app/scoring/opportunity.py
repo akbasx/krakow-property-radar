@@ -5,6 +5,7 @@ from enum import StrEnum
 from math import exp
 
 from app.filters.hard_filter import FilterDecision, FilterResult
+from app.location_classification import BuyerLocationClass, classify_buyer_location
 from app.models.property_listing import PropertyCondition, PropertyListing
 from app.models.search_profile import SearchProfile
 from app.normalize import effective_property_condition
@@ -72,14 +73,19 @@ class OpportunityScorer:
             points += 25.0 * (1.0 - exp(-extra_area / 35.0))
             reasons.append(f"Large area: {listing.area_m2:g} m²")
 
-        outside_city = listing.city.casefold() != self.profile.location.city.casefold()
-        if outside_city:
-            cautions.append("Outside Kraków — value advantage not yet verified")
-        else:
+        location = classify_buyer_location(listing.city, self.profile.location.city)
+        if location.category is BuyerLocationClass.KRAKOW:
             points += 15
             if self._is_preferred_area(listing):
                 points += 10
                 reasons.append("Preferred Kraków area")
+        elif location.category is BuyerLocationClass.NEAR_KRAKOW:
+            points += 8
+            reasons.append("Near Kraków (approximate locality band)")
+        elif location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
+            cautions.append("Outside Kraków — beyond the approximate target area")
+        else:
+            cautions.append("Distance from Kraków is unverified for this locality")
 
         if listing.has_parking is True:
             points += 15
@@ -122,23 +128,11 @@ class OpportunityScorer:
             cautions.append("Major renovation required")
 
         score = max(0, min(100, round(points)))
-        if outside_city and self.profile.outside_city.requires_value_advantage:
-            # Without a benchmark, size alone cannot create the strongest recommendation.
-            positive_groups = sum(
-                (
-                    budget_headroom >= self.profile.price.hard_max_pln * 0.1,
-                    extra_area >= self.profile.area.min_m2 * 0.25,
-                    listing.has_parking is True,
-                    any((listing.has_garden is True, listing.has_terrace is True)),
-                    listing.construction_year is not None
-                    and listing.construction_year
-                    >= self.profile.construction.preferred_min_year,
-                    condition in preferred_conditions,
-                )
-            )
-            if positive_groups < 3:
-                score = min(score, 79)
-                cautions.append("Stronger verified profile advantages required for top tier")
+        if location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
+            # Market support is evaluated by BuyerAssessmentService. The
+            # opportunity tier itself never treats a distant listing as top tier.
+            score = min(score, 79)
+            cautions.append("Outside target area cannot receive the top opportunity tier")
 
         return OpportunityScore(score, tier_for_score(score), reasons, cautions)
 

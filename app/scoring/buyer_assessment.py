@@ -6,6 +6,11 @@ from enum import StrEnum
 from app.analytics import ListingMarketContext
 from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
 from app.filters import FilterDecision, FilterResult
+from app.location_classification import (
+    BuyerLocationClass,
+    LocationClassification,
+    classify_buyer_location,
+)
 from app.models.property_listing import PropertyCondition, PropertyListing
 from app.models.search_profile import SearchProfile
 from app.normalize import effective_property_condition
@@ -40,6 +45,12 @@ class BuyerAssessment:
     detected_condition: PropertyCondition
     positives: tuple[str, ...]
     cautions: tuple[str, ...]
+    location_class: BuyerLocationClass = BuyerLocationClass.UNKNOWN
+    location_locality: str = ""
+    location_normalized_locality: str = ""
+    location_evidence: str = ""
+    location_penalty: int = 0
+    value_compensation_applied: bool = False
 
     @property
     def useful_candidate(self) -> bool:
@@ -67,10 +78,15 @@ class BuyerAssessmentService:
             title=listing.title,
             description=listing.description,
         )
-        personal_score, positives, fit_cautions = self._personal_fit(
-            listing, filter_result, condition
+        location = classify_buyer_location(
+            listing.city,
+            self.profile.location.city if self.profile else "Kraków",
         )
-        confidence, confidence_cautions = self._confidence(listing, condition)
+        personal_score, positives, fit_cautions = self._personal_fit(
+            listing, filter_result, condition, location
+        )
+        personal_score = max(0, personal_score - location.penalty_points)
+        confidence, confidence_cautions = self._confidence(listing, condition, location)
         value_adjustment = self._value_adjustment(market_context)
         confidence_adjustment = {
             RecommendationConfidence.HIGH: 0,
@@ -83,6 +99,19 @@ class BuyerAssessmentService:
         recommendation_class = self._recommendation_class(
             filter_result.decision, ranking_score, confidence
         )
+        value_compensation_applied = self._supports_outside_area_review(
+            listing, condition, market_context, location
+        )
+        if location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
+            if not value_compensation_applied:
+                recommendation_class = RecommendationClass.LOW_PRIORITY
+            elif recommendation_class is RecommendationClass.STRONG_CANDIDATE:
+                recommendation_class = RecommendationClass.WORTH_REVIEWING
+            if value_compensation_applied:
+                fit_cautions = (
+                    *fit_cautions,
+                    "Outside-area review supported by strong local evidence",
+                )
         cautions = tuple(
             dict.fromkeys((*fit_cautions, *opportunity.cautions, *confidence_cautions))
         )
@@ -95,6 +124,12 @@ class BuyerAssessmentService:
             detected_condition=condition,
             positives=positives,
             cautions=cautions,
+            location_class=location.category,
+            location_locality=location.locality,
+            location_normalized_locality=location.normalized_locality,
+            location_evidence=location.evidence,
+            location_penalty=location.penalty_points,
+            value_compensation_applied=value_compensation_applied,
         )
 
     def _personal_fit(
@@ -102,6 +137,7 @@ class BuyerAssessmentService:
         listing: PropertyListing,
         filter_result: FilterResult,
         condition: PropertyCondition,
+        location: LocationClassification,
     ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
         points = 0
         positives: list[str] = []
@@ -143,7 +179,7 @@ class BuyerAssessmentService:
             points += 4
             cautions.append("Area only just above minimum")
 
-        if listing.city.casefold() == profile_city.casefold():
+        if location.category is BuyerLocationClass.KRAKOW:
             points += 15
             positives.append(f"{profile_city} location")
             known_areas = {
@@ -154,8 +190,13 @@ class BuyerAssessmentService:
             if preferred_areas & known_areas:
                 points += 10
                 positives.append(f"Preferred {profile_city} area")
-        else:
+        elif location.category is BuyerLocationClass.NEAR_KRAKOW:
+            points += 8
+            positives.append("Near Kraków (approximate locality band)")
+        elif location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
             cautions.append(f"Outside {profile_city}")
+        else:
+            cautions.append("Location distance from Kraków is unverified")
 
         if listing.has_parking is True:
             points += 25
@@ -212,10 +253,15 @@ class BuyerAssessmentService:
     def _confidence(
         listing: PropertyListing,
         condition: PropertyCondition,
+        location: LocationClassification,
     ) -> tuple[RecommendationConfidence, tuple[str, ...]]:
         cautions: list[str] = []
+        if location.category is BuyerLocationClass.UNKNOWN:
+            cautions.append("Location distance from Kraków is unverified")
         if listing.has_parking is None:
-            return RecommendationConfidence.LOW, ("Parking information unknown",)
+            return RecommendationConfidence.LOW, tuple(
+                ("Parking information unknown", *cautions)
+            )
         if listing.construction_year is None:
             cautions.append("Construction year unknown")
         if condition is PropertyCondition.UNKNOWN:
@@ -244,6 +290,37 @@ class BuyerAssessmentService:
         if context.relative_label is RelativeLabel.HIGHER_THAN_KNOWN_MEDIAN:
             return -2
         return 0
+
+    def _supports_outside_area_review(
+        self,
+        listing: PropertyListing,
+        condition: PropertyCondition,
+        context: ListingMarketContext | None,
+        location: LocationClassification,
+    ) -> bool:
+        if location.category is not BuyerLocationClass.OUTSIDE_TARGET_AREA:
+            return False
+        if (
+            context is None
+            or context.evidence_quality is not EvidenceQuality.HIGH
+            or context.relative_label is not RelativeLabel.LOWER_THAN_KNOWN_MEDIAN
+            or context.sensitivity_material
+        ):
+            return False
+        preferred_conditions = {
+            PropertyCondition.NEW,
+            PropertyCondition.MODERN,
+            PropertyCondition.FULLY_RENOVATED,
+        }
+        preferred_year = self.profile.construction.preferred_min_year if self.profile else 2015
+        independent_fit_signals = sum((
+            listing.has_parking is True,
+            listing.has_garden is True or listing.has_terrace is True,
+            listing.construction_year is not None
+            and listing.construction_year >= preferred_year,
+            condition in preferred_conditions,
+        ))
+        return independent_fit_signals >= 2
 
     @staticmethod
     def _recommendation_class(

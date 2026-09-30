@@ -189,7 +189,7 @@ def test_different_listing_has_different_identity() -> None:
     assert first.source_listing_id != second.source_listing_id
 
 
-def test_outside_city_remains_outside_and_filters_to_review() -> None:
+def test_nearby_city_remains_reviewable_without_exact_distance_claim() -> None:
     listing = OtodomEmailParser().parse(alert_email(listing_card()))[0]
     profile = load_search_profile(PROJECT_ROOT / "config" / "search_profile.yaml")
 
@@ -197,7 +197,8 @@ def test_outside_city_remains_outside_and_filters_to_review() -> None:
 
     assert listing.city == "Skawina"
     assert result.decision is FilterDecision.REVIEW
-    assert any("radius" in reason for reason in result.reasons)
+    assert any("approximate locality mapping" in reason for reason in result.reasons)
+    assert any("exact 15 km distance is unavailable" in reason for reason in result.reasons)
     assert any("Parking" in reason for reason in result.reasons)
 
 

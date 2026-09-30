@@ -116,7 +116,17 @@ def test_outside_city_without_distance_evidence_requires_review(
     result = engine.evaluate(listing_factory(city="Wieliczka"))
 
     assert result.decision is FilterDecision.REVIEW
-    assert any("15 km radius" in reason for reason in result.reasons)
+    assert any("near the preferred city" in reason for reason in result.reasons)
+    assert any("exact 15 km distance is unavailable" in reason for reason in result.reasons)
+
+
+def test_unknown_locality_stays_reviewable_without_nearby_claim(
+    engine: HardFilterEngine, listing_factory: Callable[..., PropertyListing]
+) -> None:
+    result = engine.evaluate(listing_factory(city="Unmapped Hamlet"))
+
+    assert result.decision is FilterDecision.REVIEW
+    assert any("distance is not classified" in reason for reason in result.reasons)
 
 
 @pytest.mark.parametrize(
@@ -136,7 +146,7 @@ def test_outside_city_review_does_not_override_hard_rejection(
 
     assert result.decision is FilterDecision.REJECT
     assert any(hard_reason in reason for reason in result.reasons)
-    assert any("radius" in reason for reason in result.reasons)
+    assert any("approximate locality mapping" in reason for reason in result.reasons)
 
 
 @pytest.mark.parametrize(
