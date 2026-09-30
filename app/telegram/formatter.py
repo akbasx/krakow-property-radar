@@ -377,6 +377,4 @@ def _condition_label(value: str) -> str:
 
 
 def _listing_link(url: str) -> str:
-    if len(url) > 512:
-        return "Listing link omitted (long tracking URL)"
-    return f'<a href="{escape(url, quote=True)}">🔎 View listing</a>'
+    return listing_link(url)

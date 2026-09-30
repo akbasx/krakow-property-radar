@@ -10,6 +10,7 @@ from app.filters import FilterDecision, HardFilterEngine
 from app.gmail.models import NormalizedEmail
 from app.gmail.parsers import OtodomEmailParser, default_email_parsers
 from app.models.property_listing import MarketType, PropertyType
+from app.telegram.presentation import canonical_listing_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APARTMENT_SUBJECT = "Kraków +15km, mieszkania na sprzedaż, rynek pierwotny i wtórny"
@@ -106,6 +107,19 @@ def test_extracts_normalized_listing_fields() -> None:
     assert listing.market_type is MarketType.UNKNOWN
     assert listing.has_parking is None
     assert listing.has_garden is None
+
+
+def test_email_tracking_target_is_retained_verbatim_for_local_presentation() -> None:
+    canonical = "https://www.otodom.pl/pl/oferta/example-home-IDabc123"
+    tracking = (
+        "https://clicks.alerts.otodom.pl/f/a/token?url="
+        "https%3A%2F%2Fwww.otodom.pl%2Fpl%2Foferta%2Fexample-home-IDabc123"
+    )
+
+    listing = OtodomEmailParser().parse(alert_email(listing_card(url=tracking)))[0]
+
+    assert listing.url == tracking
+    assert canonical_listing_url(listing.url) == canonical
 
 
 def test_non_breaking_spaces_are_normalized() -> None:
