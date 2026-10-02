@@ -1,6 +1,7 @@
 """Directly testable policy for deciding which events notify."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
 from app.events.models import ListingEventType
@@ -31,6 +32,12 @@ WORTH_SCORE_FLOOR = 60
 WORTH_SCORE_REASON = (
     "WORTH_REVIEWING retained in inventory; buyer score is below the "
     f"{WORTH_SCORE_FLOOR}-point alert floor."
+)
+PRICE_DROP_MIN_PLN = Decimal("3000")
+PRICE_DROP_MIN_PERCENT = Decimal("0.005")
+PRICE_DROP_REASON = (
+    "Price drop is below the meaningful notification threshold; "
+    "the price change remains recorded in listing history."
 )
 
 
@@ -68,6 +75,11 @@ class NotificationPolicy:
                 False,
                 f"Event type {result.listing_event.event_type.value} is not notifiable.",
             )
+        if (
+            result.listing_event.event_type is ListingEventType.PRICE_DROP
+            and not _is_meaningful_price_drop(result)
+        ):
+            return NotificationPolicyResult(False, PRICE_DROP_REASON)
         if result.opportunity_score is not None:
             assessment = self._buyer_assessor.assess(
                 result.listing,
@@ -80,6 +92,20 @@ class NotificationPolicy:
             if assessment.recommendation_class is RecommendationClass.WORTH_REVIEWING:
                 return _worth_review_notification(result, assessment, self._buyer_assessor.profile)
         return NotificationPolicyResult(True, None)
+
+
+def _is_meaningful_price_drop(result: MonitoringResult) -> bool:
+    """Apply the exact monetary threshold only to PRICE_DROP notifications."""
+
+    event = result.listing_event
+    if event is None or event.previous_price_pln is None:
+        return False
+    drop = Decimal(event.previous_price_pln) - Decimal(event.current_price_pln)
+    required_drop = max(
+        PRICE_DROP_MIN_PLN,
+        Decimal(event.previous_price_pln) * PRICE_DROP_MIN_PERCENT,
+    )
+    return drop >= required_drop
 
 
 def _worth_review_notification(

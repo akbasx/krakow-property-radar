@@ -611,6 +611,48 @@ def test_policy_skips_ineligible_results(
     assert outcome.skipped_reason
 
 
+@pytest.mark.parametrize(
+    ("previous_price", "drop", "expected"),
+    [
+        (867_579, 81, False),
+        (800_000, 3_000, False),
+        (400_000, 2_000, False),
+        (800_000, 3_999, False),
+        (800_000, 4_000, True),
+        (600_000, 3_000, True),
+        (900_000, 4_500, True),
+        (800_000, 5_000, True),
+    ],
+)
+def test_price_drop_notification_requires_exact_meaningful_threshold(
+    listing_factory: Callable[..., PropertyListing],
+    previous_price: int,
+    drop: int,
+    expected: bool,
+) -> None:
+    previous = listing_factory(price_pln=previous_price)
+    current = listing_factory(price_pln=previous_price - drop)
+
+    outcome = NotificationPolicy().evaluate(
+        monitoring_result(current, previous=previous)
+    )
+
+    assert outcome.should_notify is expected
+    if not expected:
+        assert "below the meaningful notification threshold" in outcome.skipped_reason
+    assert detect_listing_event(current, previous).event_type is ListingEventType.PRICE_DROP
+
+
+def test_new_event_is_not_affected_by_price_drop_threshold(
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    outcome = NotificationPolicy().evaluate(
+        monitoring_result(listing_factory(price_pln=867_498))
+    )
+
+    assert outcome.should_notify is True
+
+
 def _buyer_assessment(
     *,
     tier=RecommendationClass.WORTH_REVIEWING,

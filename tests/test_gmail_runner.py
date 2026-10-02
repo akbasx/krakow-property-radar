@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -79,11 +80,14 @@ def repository(tmp_path: Path) -> Iterator[tuple[Engine, ListingRepository]]:
     engine.dispose()
 
 
-def parsed_result(*listings: PropertyListing) -> ParsedEmailResult:
+def parsed_result(
+    *listings: PropertyListing, observed_at: datetime | None = None
+) -> ParsedEmailResult:
     return ParsedEmailResult(
         message_id="gmail-1",
         parser_name="OtodomEmailParser",
         listings=list(listings),
+        observed_at=observed_at,
     )
 
 
@@ -227,6 +231,70 @@ def test_price_drop_review_with_unknown_parking_is_silent_and_increase_skips(
     assert increase.event_counts[ListingEventType.PRICE_INCREASE] == 1
     assert increase.telegram_sent == 0
     assert increase.telegram_skipped == 1
+
+
+def test_trivial_drop_is_persisted_and_next_drop_uses_latest_price(
+    repository: tuple[Engine, ListingRepository],
+    filter_engine: HardFilterEngine,
+    listing_factory: Callable[..., PropertyListing],
+) -> None:
+    engine, listing_repository = repository
+    sender = FakeTelegramSender()
+    notifications = TelegramNotificationService(sender)
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    original = listing_factory(
+        source_listing_id="tiny-drop-history",
+        price_pln=850_000,
+        has_parking=None,
+        fetched_at=start,
+    )
+    trivial_drop = original.model_copy(
+        update={"price_pln": 849_919, "fetched_at": start + timedelta(hours=1)}
+    )
+    later_drop = original.model_copy(
+        update={"price_pln": 845_669, "fetched_at": start + timedelta(hours=2)}
+    )
+
+    run_gmail_batch(
+        FakeBatchProvider([parsed_result(original, observed_at=start)]),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        notifications,
+        dry_run=False,
+    )
+    suppressed = run_gmail_batch(
+        FakeBatchProvider(
+            [parsed_result(trivial_drop, observed_at=start + timedelta(hours=1))]
+        ),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        notifications,
+        dry_run=False,
+    )
+    later = run_gmail_batch(
+        FakeBatchProvider(
+            [parsed_result(later_drop, observed_at=start + timedelta(hours=2))]
+        ),  # type: ignore[arg-type]
+        filter_engine,
+        listing_repository,
+        notifications,
+        dry_run=False,
+    )
+
+    history = listing_repository.get_price_history(
+        original.source, "tiny-drop-history"
+    )
+    persisted = listing_repository.get_listing(original.source, "tiny-drop-history")
+    assert suppressed.event_counts[ListingEventType.PRICE_DROP] == 1
+    assert suppressed.telegram_sent == 0
+    assert "meaningful notification threshold" in suppressed.policy_skips[0][1]
+    assert [
+        (row.previous_price_pln, row.new_price_pln) for row in history
+    ] == [(850_000, 849_919), (849_919, 845_669)]
+    assert persisted is not None and persisted.price_pln == 845_669
+    assert later.event_counts[ListingEventType.PRICE_DROP] == 1
+    assert _outbox_rows(engine) == []
+    assert sender.messages == []
 
 
 def test_rejected_listing_is_not_persisted_or_notified(
