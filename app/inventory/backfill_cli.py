@@ -29,6 +29,10 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--preview", action="store_true", help="Parse local files without database writes"
     )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Detailed parser audit and read-only existing-identity comparison; never import",
+    )
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -37,8 +41,12 @@ def main(argv=None) -> int:
         parsed = parse_all_manual_backfill(args.path or DEFAULT_ROOT)
     else:
         parsed = parse_manual_backfill(args.source, args.path or DEFAULT_ROOT / args.source)
-    if args.preview:
+    if args.preview or args.dry_run:
         _print_summary(parsed, None)
+        if args.dry_run:
+            from app.inventory.backfill_audit import print_parser_audit
+
+            return 2 if print_parser_audit(parsed) else 0
         return 0
     try:
         with delivery_lock():

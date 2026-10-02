@@ -169,15 +169,18 @@ alert. Each accepted card uses the same normalization, filter, score, persistenc
 deduplication, benchmark, and buyer-ranking pipeline as email inventory, but creates no
 Telegram outbox intent or translation request. Re-importing unchanged pages is safe.
 
-Otodom is currently the only supported saved-HTML source, because its local card
-structure is covered by fixtures. `nieruchomosci_online`, `morizon`, `olx`, and
-`domiporta` directories are reserved but deliberately unsupported until a saved sample
+Otodom, OLX, and Morizon apartment result snapshots have dedicated local parsers.
+Morizon house snapshots still require representative saved samples. Morizon seeds
+preserve all existing facts and prices on matched records rather than replacing richer
+inventory with sparse cards. Only observation timestamps may advance.
+`nieruchomosci_online` and `domiporta` directories are reserved but unsupported until a saved sample
 contains all mandatory card facts reliably; the command reports them instead of guessing.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --path .\data\manual_inventory\otodom
 .\.venv\Scripts\python.exe -m app.inventory.backfill --all
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --preview
+.\.venv\Scripts\python.exe -m app.inventory.backfill --source morizon --path .\data\manual_inventory\morizon --dry-run
 .\.venv\Scripts\python.exe -m app.inventory.backfill_report
 .\.venv\Scripts\python.exe -m app.monitoring.shortlist --limit 20
 .\.venv\Scripts\python.exe -m app.monitoring.buyer_ranking --limit 30
@@ -185,6 +188,13 @@ contains all mandatory card facts reliably; the command reports them instead of 
 
 `last_seen_at` is the time of the local import. Older inventory remains stored for
 comparison but its availability is unverified; nothing is deleted automatically.
+
+Morizon access/compliance: the adapter only reads HTML saved manually by the user.
+It makes no website requests, follows no links, and performs no browser automation.
+`--dry-run` parses locally and compares source identities through SQLite `mode=ro`;
+it never initializes a database or imports records. Review its mismatches/skips before
+any separately authorized production import. Normal and promoted cards share the
+observed result-card selectors; navigation and cards outside the result section are ignored.
 
 JSON accepts either a list of flat objects, `{"listings": [...]}`, or rows shaped as
 `{"first_seen_at": "...", "last_seen_at": "...", "listing": {...}}`. CSV uses one

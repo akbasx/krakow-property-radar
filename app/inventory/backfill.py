@@ -11,10 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.inventory.models import InventorySeed
+from app.inventory.morizon_html import MorizonHtmlSnapshotParser
 from app.inventory.olx_html import OlxHtmlSnapshotParser
 from app.inventory.otodom_html import OtodomHtmlSnapshotParser
 
-SUPPORTED_SOURCES = ("otodom", "olx")
+SUPPORTED_SOURCES = ("otodom", "olx", "morizon")
 KNOWN_SOURCES = ("otodom", "nieruchomosci_online", "morizon", "olx", "domiporta")
 HTML_SUFFIXES = {".htm", ".html"}
 
@@ -31,6 +32,8 @@ class ManualBackfillParseSummary:
     failure_reasons: dict[str, int]
     seeds: list[InventorySeed]
     unsupported_sources: tuple[str, ...]
+    failure_contexts: tuple[str, ...] = ()
+    encountered_identities: tuple[tuple[str, str], ...] = ()
 
 
 def parse_manual_backfill(
@@ -54,22 +57,34 @@ def parse_manual_backfill(
     parser = {
         "otodom": OtodomHtmlSnapshotParser(),
         "olx": OlxHtmlSnapshotParser(),
+        "morizon": MorizonHtmlSnapshotParser(),
     }[source]
     timestamp = observed_at or datetime.now(UTC)
     cards_found = duplicates = within_file_duplicates = across_file_duplicates = 0
     card_failures = files_failed = 0
     failure_reasons: Counter[str] = Counter()
     unique: dict[tuple[str, str], InventorySeed] = {}
+    failure_contexts: list[str] = []
+    encountered: list[tuple[str, str]] = []
     for input_path in paths:
         try:
             result = parser.parse_file(input_path, observed_at=timestamp)
-        except Exception:  # One manually saved broken page must not stop the batch.
+        except Exception as error:  # One manually saved broken page must not stop the batch.
             files_failed += 1
+            failure_contexts.append(
+                f"{input_path.name}: read/parse failure ({type(error).__name__})"
+            )
             continue
         cards_found += result.cards_found
         duplicates += result.duplicates
         within_file_duplicates += result.duplicates
         card_failures += result.failures
+        encountered.extend((source, identity)
+                           for identity in getattr(result, "encountered_identities", ()))
+        failure_contexts.extend(
+            f"{input_path.name}: {context}"
+            for context in getattr(result, "failure_contexts", ())
+        )
         reasons = getattr(result, "failure_reasons", {})
         if reasons:
             failure_reasons.update(reasons)
@@ -93,6 +108,8 @@ def parse_manual_backfill(
         dict(failure_reasons),
         list(unique.values()),
         (),
+        tuple(failure_contexts[:20]),
+        tuple(encountered),
     )
 
 
@@ -128,6 +145,8 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
     within_file_duplicates = across_file_duplicates = 0
     failure_reasons: Counter[str] = Counter()
     unsupported: list[str] = []
+    failure_contexts: list[str] = []
+    encountered: list[tuple[str, str]] = []
     unique: dict[tuple[str, str], InventorySeed] = {}
     for summary in summaries:
         files_processed += summary.files_processed
@@ -139,6 +158,8 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         card_failures += summary.card_failures
         failure_reasons.update(summary.failure_reasons)
         unsupported.extend(summary.unsupported_sources)
+        failure_contexts.extend(summary.failure_contexts)
+        encountered.extend(summary.encountered_identities)
         for seed in summary.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
             if identity in unique:
@@ -157,6 +178,8 @@ def _combine(summaries: Iterable[ManualBackfillParseSummary]) -> ManualBackfillP
         dict(failure_reasons),
         list(unique.values()),
         tuple(unsupported),
+        tuple(failure_contexts[:20]),
+        tuple(encountered),
     )
 
 
