@@ -17,11 +17,9 @@ from app.manual_enrichment import effective_listing
 from app.models.property_listing import PropertyListing
 from app.monitoring import MonitoringResult
 from app.monitoring.market_benchmark import build_market_context_service
-from app.recommendations.followup import BuyerFollowupService
 from app.scoring import OpportunityScorer
 from app.sources import MockSourceAdapter
 from app.telegram.client import TelegramClient
-from app.telegram.controls import build_followup_keyboard
 from app.telegram.formatter import TelegramMessageFormatter
 from app.telegram.service import TelegramNotificationService
 from app.telegram.settings import TelegramSettings
@@ -125,9 +123,10 @@ def _preview_persisted(listing_id: int | None = None, *, send_test: bool = False
                 return
             message = _render_persisted_test_message(repository, listing)
             if send_test:
+                # Test callbacks would target real buyer state. Keep test cards
+                # non-actionable; only production listing sends attach controls.
                 TelegramClient(TelegramSettings.from_environment()).send_message(
                     message,
-                    reply_markup=_followup_reply_markup(repository, listing_id),
                 )
                 print(f"Sent Telegram test message for listing ID {listing_id}.")
                 return
@@ -179,13 +178,6 @@ def _get_listing_by_id(
         if record is None:
             return None
         return effective_listing(session, record, record_to_listing(record))
-
-
-def _followup_reply_markup(
-    repository: ListingRepository, listing_id: int
-) -> dict[str, object]:
-    snapshot = BuyerFollowupService(repository.session_factory).get(listing_id)
-    return build_followup_keyboard(snapshot.listing_id, snapshot.status)
 
 
 if __name__ == "__main__":

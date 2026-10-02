@@ -198,7 +198,9 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     assert "MARKET" in text
     assert "Known-inventory comparison only; not a valuation." in text
     messages = []
-    service.send([candidate], SimpleNamespace(send_message=messages.append))
+    service.send([candidate], SimpleNamespace(
+        send_message=lambda text, **kwargs: messages.append(text)
+    ))
     assert len(messages) == 1
     assert service.candidates(now=now) == []
     with repository.session_factory() as session:
@@ -558,14 +560,16 @@ def test_success_records_delivery_failure_does_not(components):
     candidates = service.candidates()
 
     class Sender:
-        def send_message(self, message):
+        def send_message(self, message, *, reply_markup=None):
             raise RuntimeError("offline failure")
 
     with pytest.raises(RuntimeError):
         service.send(candidates, Sender())
     assert len(service.candidates()) == 1
     messages = []
-    service.send(candidates, SimpleNamespace(send_message=messages.append))
+    service.send(candidates, SimpleNamespace(
+        send_message=lambda text, **kwargs: messages.append(text)
+    ))
     assert len(messages) == 1
     assert service.candidates() == []
     with repository.session_factory() as session:
@@ -678,7 +682,9 @@ def test_translation_only_on_send_and_failure_falls_back(components):
     format_recommendation(candidates[0])
     assert calls == []
     messages = []
-    service.send(candidates, SimpleNamespace(send_message=messages.append),
+    service.send(candidates, SimpleNamespace(
+        send_message=lambda text, **kwargs: messages.append(text)
+    ),
                  translation=translation)
     assert calls == [value.title]
     assert "🇵🇱" in messages[0]

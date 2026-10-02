@@ -16,6 +16,19 @@ _ACTIONS = {
 }
 
 
+def followup_reply_markup(repository, listing_id: int) -> dict[str, object]:
+    """Read durable follow-up identity/state and build the shared production controls.
+
+    Reading an untracked listing returns NEW without creating a follow-up row.
+    Confirmed-cluster resolution stays owned by BuyerFollowupService.
+    """
+
+    from app.recommendations.followup import BuyerFollowupService
+
+    snapshot = BuyerFollowupService(repository.session_factory).get(listing_id)
+    return build_followup_keyboard(snapshot.listing_id, snapshot.status)
+
+
 def build_followup_keyboard(
     listing_id: int, status: FollowupStatus = FollowupStatus.NEW
 ) -> dict[str, object]:

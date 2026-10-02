@@ -348,13 +348,24 @@ class RecommendationService:
 
     def send(self, candidates, sender, *, translation=None):
         from app.recommendations.formatter import format_recommendation
+        from app.telegram.controls import followup_reply_markup
 
         sent = 0
         for candidate in candidates:
+            # Resolve persisted source identity before any delivery; never use an
+            # unverified/stale candidate DB ID for actionable callback data.
+            with self.repository.session_factory() as session:
+                record = self.repository._find_record(
+                    session, candidate.listing.source, candidate.listing.source_listing_id
+                )
+                if record is None:
+                    raise LookupError("Recommendation requires a persisted listing.")
+                listing_id = record.id
+            markup = followup_reply_markup(self.repository, listing_id)
             title = candidate.translated_title_tr
             if title is None and translation is not None:
                 title = translation.get_or_translate(candidate.listing)
-            sender.send_message(format_recommendation(candidate, title))
+            sender.send_message(format_recommendation(candidate, title), reply_markup=markup)
             self.record_delivery(
                 candidate.listing,
                 candidate.opportunity,

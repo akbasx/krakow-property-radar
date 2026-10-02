@@ -1135,7 +1135,7 @@ def test_send_test_requires_listing_id() -> None:
         preview_main(["--persisted", "--send-test"])
 
 
-def test_send_test_sends_one_persisted_message_with_controls_without_db_mutation(
+def test_send_test_sends_one_non_actionable_persisted_message_without_db_mutation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     listing_factory: Callable[..., PropertyListing],
@@ -1167,8 +1167,7 @@ def test_send_test_sends_one_persisted_message_with_controls_without_db_mutation
     assert message.startswith("[TEST MESSAGE]\n🏠 STRONG CANDIDATE")
     assert "NEW" not in message.splitlines()[0]
     assert "PRICE DROP" not in message
-    assert reply_markup is not None
-    assert f"fu:{listing_id}:" in str(reply_markup)
+    assert reply_markup is None  # Test buttons must not mutate actual buyer follow-up state.
     assert _preview_table_counts(factory) == before
     assert f"Sent Telegram test message for listing ID {listing_id}." in capsys.readouterr().out
 

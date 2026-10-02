@@ -115,6 +115,9 @@ def test_new_match_and_review_notify(
     assert summary.filter_counts[FilterDecision.REVIEW] == 1
     assert summary.telegram_sent == 1
     assert len(sender.messages) == 1
+    from app.telegram.controls import followup_reply_markup
+
+    assert sender.reply_markups == [followup_reply_markup(listing_repository, 1)]
     assert listing_repository.get_listing("mock", "review") is not None
     assert len(_outbox_rows(engine)) == 1
     assert summary.policy_skips == [
@@ -847,6 +850,9 @@ def test_failed_new_stays_pending_and_next_run_retries_without_duplicate(
 
     assert first.errors
     assert _outbox_rows(engine) == [("PENDING", 1, ListingEventType.NEW.value)]
+    from app.telegram.controls import followup_reply_markup
+
+    expected_keyboard = followup_reply_markup(listing_repository, 1)
 
     successful = FakeTelegramSender()
     second = run_gmail_batch(
@@ -869,6 +875,7 @@ def test_failed_new_stays_pending_and_next_run_retries_without_duplicate(
     assert len(successful.messages) == 1
     assert successful.reply_markups[0] is not None
     assert "fu:" in str(successful.reply_markups[0])
+    assert successful.reply_markups == [expected_keyboard]
     assert _outbox_rows(engine) == [("DELIVERED", 2, ListingEventType.NEW.value)]
     assert third.telegram_sent == 0
     assert len(successful.messages) == 1
