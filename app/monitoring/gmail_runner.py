@@ -5,7 +5,8 @@ import hashlib
 import sys
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import Engine, select
@@ -30,6 +31,11 @@ from app.monitoring.service import MonitoringResult, monitor_provider
 from app.scoring import OpportunityScorer, OpportunityTier
 from app.telegram import TelegramClient, TelegramNotificationService, TelegramSettings
 from app.telegram.controls import build_followup_keyboard
+from app.telegram.notification_family import (
+    FAMILY_SUPPRESSION_REASON,
+    NotificationFamilyService,
+    representative_key,
+)
 from app.telegram.policy import (
     DUPLICATE_NEW_REASON,
     LOW_PRIORITY_REASON,
@@ -125,6 +131,8 @@ def run_gmail_batch(
     summary = GmailRunSummary()
     notification_policy = NotificationPolicy(filter_engine.profile)
     scorer = OpportunityScorer(filter_engine.profile)
+    eligible_results: list[tuple[MonitoringResult, datetime | None]] = []
+    predicted_results: dict[int, MonitoringResult] = {}
     if not dry_run and repository is not None and notification_service is not None:
         _retry_pending_notifications(
             repository, notification_service, filter_engine, summary
@@ -185,6 +193,8 @@ def run_gmail_batch(
                             ),
                         )
                     )
+                    if action == "WOULD_SEND":
+                        predicted_results[len(summary.dry_run_results) - 1] = monitoring_result
                     _record_monitoring_result(summary, monitoring_result)
                     summary.telegram_skipped += 1
                     continue
@@ -208,43 +218,88 @@ def run_gmail_batch(
                     )
                     continue
 
-                notification_result = notification_service.prepare(monitoring_result)
-                if notification_result.rendered_message is not None:
-                    pending = repository.enqueue_notification(
-                        monitoring_result.listing,
-                        event_key=_notification_event_key(monitoring_result),
-                        event_type=notification_result.event_type.value,
-                        rendered_message=notification_result.rendered_message,
-                        created_at=email_result.observed_at,
-                    )
-                    if pending.status != "DELIVERED":
-                        try:
-                            notification_service.send_rendered(
-                                pending.rendered_message,
-                                reply_markup=_followup_reply_markup(repository, pending.listing_id),
-                            )
-                        except Exception as error:
-                            repository.record_notification_attempt(
-                                pending.id,
-                                delivered=False,
-                                error=_safe_error(error),
-                            )
-                            raise
-                        repository.record_notification_attempt(pending.id, delivered=True)
-                    summary.telegram_sent += 1
-                    from app.recommendations.service import RecommendationService
-
-                    RecommendationService(repository, filter_engine.profile).record_delivery(
-                        monitoring_result.listing, monitoring_result.opportunity_score
-                    )
-                else:
-                    summary.telegram_skipped += 1
+                eligible_results.append((monitoring_result, email_result.observed_at))
             except Exception as error:
                 summary.errors.append(
                     f"Listing {listing.source}/{listing.source_listing_id}: processing "
                     f"failed ({type(error).__name__}: {_safe_error(error)})."
                 )
+    if repository is not None and predicted_results:
+        family = NotificationFamilyService(
+            repository, filter_engine.profile, incoming=predicted_results.values()
+        )
+        for index, result in sorted(predicted_results.items(), key=lambda item: (
+            representative_key(family.member_for_result(item[1]))
+        )):
+            member = family.member_for_result(result)
+            decision = family.evaluate(member)
+            if decision.should_notify:
+                family.record_success(member)  # Simulated delivery; no database writes.
+            else:
+                summary.dry_run_results[index] = replace(
+                    summary.dry_run_results[index], telegram_action="SILENT",
+                    telegram_reason=decision.skipped_reason,
+                )
+                summary.telegram_actions["WOULD_SEND"] -= 1
+                summary.telegram_actions["SILENT"] += 1
+    if eligible_results:
+        _deliver_family_candidates(
+            eligible_results, repository, notification_service, filter_engine, summary
+        )
     return summary
+
+
+def _deliver_family_candidates(results, repository, notifications, filter_engine, summary):
+    """All observations are persisted before selecting the most useful eligible siblings."""
+
+    family = NotificationFamilyService(repository, filter_engine.profile)
+    for result, observed_at in sorted(results, key=lambda item: representative_key(
+        family.member_for_result(item[0])
+    )):
+        listing = result.listing
+        try:
+            member = family.member_for_result(result)
+            decision = family.evaluate(member)
+            if not decision.should_notify:
+                summary.telegram_skipped += 1
+                summary.policy_skips.append((
+                    f"{listing.source}:{listing.source_listing_id}", decision.skipped_reason
+                ))
+                continue
+            prepared = notifications.prepare(result)
+            if prepared.rendered_message is None:
+                summary.telegram_skipped += 1
+                continue
+            pending = repository.enqueue_notification(
+                listing, event_key=_notification_event_key(result),
+                event_type=prepared.event_type.value,
+                rendered_message=prepared.rendered_message,
+                created_at=observed_at,
+            )
+            if pending.status != "DELIVERED":
+                try:
+                    notifications.send_rendered(
+                        pending.rendered_message,
+                        reply_markup=_followup_reply_markup(repository, pending.listing_id),
+                    )
+                except Exception as error:
+                    repository.record_notification_attempt(
+                        pending.id, delivered=False, error=_safe_error(error)
+                    )
+                    raise
+                repository.record_notification_attempt(pending.id, delivered=True)
+                family.record_success(member)
+            summary.telegram_sent += 1
+            from app.recommendations.service import RecommendationService
+
+            RecommendationService(repository, filter_engine.profile).record_delivery(
+                listing, result.opportunity_score
+            )
+        except Exception as error:
+            summary.errors.append(
+                f"Listing {listing.source}/{listing.source_listing_id}: processing "
+                f"failed ({type(error).__name__}: {_safe_error(error)})."
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +559,11 @@ def format_summary(summary: GmailRunSummary) -> str:
         f"WOULD_RETRY: {summary.telegram_actions['WOULD_RETRY']}",
         f"SILENT: {summary.telegram_actions['SILENT']}",
         f"Errors: {len(summary.errors)}",
+        *(
+            f"Policy skip {identity}: {reason}"
+            for identity, reason in summary.policy_skips
+            if reason.startswith(FAMILY_SUPPRESSION_REASON)
+        ),
     ]
     return "\n".join(lines)
 
