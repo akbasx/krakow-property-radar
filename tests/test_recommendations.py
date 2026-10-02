@@ -1,6 +1,8 @@
 """Offline recommendation policy, delivery, and historical inventory tests."""
 
 import base64
+from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -13,7 +15,7 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.database.models import RecommendationRecord
 from app.models.property_listing import PropertyCondition, PropertyType
 from app.monitoring.backfill import backfill
-from app.monitoring.top_picks import select_daily_balanced
+from app.monitoring.top_picks import format_candidates, select_daily_balanced
 from app.recommendations.formatter import format_recommendation
 from app.recommendations.service import (
     RecommendationCategory,
@@ -186,7 +188,12 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     assert "STRONG CANDIDATE" in text
     assert "WHY IT FITS" in text
     assert "CHECK" in text
-    assert "ranked #1 of 1 recently seen" in text
+    assert "Best available" not in text
+    assert "ranked #" not in text
+    assert "#1 of 1" not in text
+    assert "recently seen" not in text
+    assert candidate.category is RecommendationCategory.BEST_AVAILABLE
+    assert (candidate.inventory_rank, candidate.inventory_total) == (1, 1)
     assert f'href="{value.url}"' in text
     assert "MARKET" in text
     assert "Known-inventory comparison only; not a valuation." in text
@@ -221,6 +228,57 @@ def test_recommendation_message_has_compact_buyer_explanation(components):
     assert "WHY IT FITS" in text
     assert "STRONG CANDIDATE" in text
     assert "Personal fit" not in text
+
+
+def test_rank_presentation_removal_preserves_candidate_data_and_sections(components):
+    repository, service = components
+    for identity, district in (("first", "Ruczaj"), ("second", "Swoszowice")):
+        repository.upsert_observation(listing(source_listing_id=identity, district=district))
+    candidates = service.candidates()
+    snapshot = deepcopy(candidates)
+    output = format_candidates(candidates)
+    row_ids = [
+        int(line.split(" | ")[0])
+        for line in output.splitlines() if line.split(" | ")[0].isdigit()
+    ]
+    assert row_ids == [candidate.database_id for candidate in candidates]
+    for candidate in candidates:
+        assessment = replace(candidate.buyer_assessment, cautions=["Verify availability"])
+        opportunity = replace(candidate.opportunity, cautions=["Review finishing costs"])
+        absolute = replace(
+            candidate, category=RecommendationCategory.ABSOLUTE,
+            buyer_assessment=assessment, opportunity=opportunity,
+        )
+        relative = replace(absolute, category=RecommendationCategory.BEST_AVAILABLE)
+        text = format_recommendation(relative)
+        # Only the removed endorsement distinguished these presentations.
+        assert text == format_recommendation(absolute)
+        assert f"{assessment.ranking_score}/100" in text
+        assert "WHY IT FITS" in text
+        assert "CHECK" in text
+        assert "Verify availability" in text
+        assert "Review finishing costs" in text
+        assert "Best available" not in text
+        assert "ranked #" not in text
+        assert f"#{candidate.inventory_rank} of {candidate.inventory_total}" not in text
+    assert candidates == snapshot
+    assert service.candidates() == snapshot
+
+
+def test_removed_rank_line_preserves_existing_visible_caution_limit(components):
+    repository, service = components
+    repository.upsert_observation(listing())
+    candidate = service.candidates()[0]
+    candidate = replace(
+        candidate, category=RecommendationCategory.BEST_AVAILABLE,
+        buyer_assessment=replace(candidate.buyer_assessment, cautions=[]),
+        opportunity=replace(candidate.opportunity, cautions=[
+            "First caution", "Second caution", "Third caution", "Fourth caution",
+        ]),
+    )
+    text = format_recommendation(candidate)
+    assert all(caution in text for caution in candidate.opportunity.cautions[:3])
+    assert "Fourth caution" not in text
 
 
 def test_possible_duplicates_remain_separate_inventory_candidates(components):
@@ -662,7 +720,9 @@ def test_preview_cli_is_read_only(components, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(top_picks, "create_database_engine",
                         lambda *args: repository.session_factory.kw["bind"])
     assert top_picks.main(["--limit", "1"]) == 0
-    assert "Rank | Personal | Ranked | Confidence" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "DB ID | Personal | Buyer score | Confidence" in output
+    assert "Rank |" not in output
     assert len(service.candidates()) == 1
 
 
@@ -699,8 +759,8 @@ def test_daily_balanced_preview_has_two_sections_and_does_not_send(
     ) == 0
 
     output = capsys.readouterr().out
-    assert "=== TOP APARTMENTS ===" in output
-    assert "=== TOP HOUSES ===" in output
+    assert "=== APARTMENTS ===" in output
+    assert "=== HOUSES ===" in output
     assert "Apartments selected: 1" in output
     assert "Houses selected: 1" in output
     assert "Total selected: 2" in output

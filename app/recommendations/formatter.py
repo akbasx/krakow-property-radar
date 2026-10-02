@@ -34,7 +34,7 @@ def format_recommendation(candidate, translated_title=None):
         f"📐 {listing.area_m2:g} m² • {listing.price_per_m2_pln:,.0f} PLN/m²",
         f"🛏 {listing.rooms} rooms", "",
         (
-            "🔎 Best available candidate"
+            "🔎 Candidate for review"
             if best_available
             else (
                 "⭐ Highly recommended"
@@ -44,11 +44,6 @@ def format_recommendation(candidate, translated_title=None):
         ),
         f"Opportunity score: {score.score}/100",
     ])
-    if best_available:
-        lines.append(
-            f"Ranked #{candidate.inventory_rank} of {candidate.inventory_total} "
-            "recently seen listings"
-        )
     assessment = candidate.buyer_assessment
     if assessment is not None:
         lines.extend(_personal_fit_lines(assessment))
@@ -140,16 +135,14 @@ def _format_compact_recommendation(
     value_reasons = list(assessment.positives if assessment is not None else score.reasons)
     check_reasons = list(assessment.cautions if assessment is not None else [])
     check_reasons.extend(score.cautions)
-    if best_available:
-        check_reasons.insert(
-            0,
-            f"Best available: ranked #{candidate.inventory_rank} "
-            f"of {candidate.inventory_total} recently seen",
-        )
     if value_reasons:
         lines.extend(["WHY IT FITS", *[f"• {escape(reason)}" for reason in value_reasons[:4]]])
     if check_reasons:
-        lines.extend(["CHECK", *[f"• {escape(reason)}" for reason in check_reasons[:4]]])
+        # Preserve the factual cautions previously visible below the removed rank line.
+        check_limit = 3 if best_available else 4
+        lines.extend([
+            "CHECK", *[f"• {escape(reason)}" for reason in check_reasons[:check_limit]]
+        ])
     lines.extend(_compact_market_context(candidate.market_context))
     lines.extend([listing_link(listing.url), f"Source: {escape(listing.source.title())}"])
     return "\n\n".join(part for part in lines if part)

@@ -16,7 +16,7 @@ from app.recommendations.lock import delivery_lock
 from app.recommendations.service import RecommendationService, RecommendationSettings
 
 TABLE_HEADER = (
-    "Rank | Personal | Ranked | Confidence | Recommendation | Type | Location | "
+    "DB ID | Personal | Buyer score | Confidence | Recommendation | Type | Location | "
     "Price | Area | Rooms | Source | Title"
 )
 
@@ -25,7 +25,7 @@ def format_candidates(candidates) -> str:
     """Render one ranked candidate group without changing its selection order."""
 
     lines = [TABLE_HEADER]
-    for rank, candidate in enumerate(candidates, 1):
+    for candidate in candidates:
         listing = candidate.listing
         location = ", ".join(
             part for part in (listing.district, listing.city) if part
@@ -33,7 +33,7 @@ def format_candidates(candidates) -> str:
         assessment = candidate.buyer_assessment
         assert assessment is not None
         lines.append(
-            f"{rank} | {assessment.personal_score} | {assessment.ranking_score} | "
+            f"{candidate.database_id} | {assessment.personal_score} | {assessment.ranking_score} | "
             f"{assessment.confidence} | {assessment.recommendation_class} | "
             f"{listing.property_type} | {location} | "
             f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
@@ -53,7 +53,7 @@ def format_candidates(candidates) -> str:
             )
         lines.extend(_format_market_context(candidate.market_context))
     if not candidates:
-        lines.append("No eligible unrecommended Top Picks in recently seen inventory.")
+        lines.append("No eligible unrecommended candidates in current known inventory.")
     return "\n".join(lines)
 
 
@@ -167,9 +167,9 @@ def main(argv=None):
                 houses=args.houses,
                 min_score=args.min_score,
             )
-            print("=== TOP APARTMENTS ===")
+            print("=== APARTMENTS ===")
             print(format_candidates(apartments))
-            print("\n=== TOP HOUSES ===")
+            print("\n=== HOUSES ===")
             print(format_candidates(houses))
             print(f"\nApartments selected: {len(apartments)}")
             print(f"Houses selected: {len(houses)}")
