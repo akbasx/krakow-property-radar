@@ -14,7 +14,7 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.models.property_listing import PropertyType
 from app.recommendations.lock import delivery_lock
 from app.recommendations.service import RecommendationService, RecommendationSettings
-from app.telegram.presentation import source_label
+from app.telegram.presentation import condition_label, source_label
 
 TABLE_HEADER = (
     "DB ID | Personal | Buyer score | Confidence | Recommendation | Type | Location | "
@@ -45,6 +45,7 @@ def format_candidates(candidates) -> str:
         lines.append(
             f"  Positives: {'; '.join(assessment.positives[:3]) or 'None recorded'}"
         )
+        lines.append(f"  Condition: {condition_label(assessment.detected_condition)}")
         if assessment.cautions:
             lines.append(f"  Cautions: {'; '.join(assessment.cautions[:3])}")
         if candidate.confirmed_cluster_size > 1:

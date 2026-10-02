@@ -10,7 +10,12 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
 from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
-from app.telegram.presentation import compact_market_context_lines, listing_link, source_label
+from app.telegram.presentation import (
+    compact_market_context_lines,
+    condition_label,
+    listing_link,
+    source_label,
+)
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -234,7 +239,7 @@ class TelegramMessageFormatter:
         if listing.construction_year is not None:
             facts.append(f"🏗️ Built {listing.construction_year}")
         if listing.condition is not None and listing.condition.value != "unknown":
-            facts.append(f"🏗️ {_condition_label(listing.condition.value)}")
+            facts.append(f"🏗️ {condition_label(listing.condition)}")
         return "\n".join(
             " · ".join(facts[index : index + 2])
             for index in range(0, len(facts), 2)
@@ -341,14 +346,6 @@ def _compact_market_context(context) -> str:
     """Keep comparison evidence readable without presenting it as valuation."""
 
     return "\n".join(compact_market_context_lines(context))
-
-
-def _condition_label(value: str) -> str:
-    return {
-        "developer_standard": "Developer standard",
-        "fully_renovated": "Fully renovated",
-        "needs_renovation": "Needs renovation",
-    }.get(value, value.replace("_", " ").title())
 
 
 def _listing_link(url: str) -> str:

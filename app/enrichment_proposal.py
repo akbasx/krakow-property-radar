@@ -11,6 +11,8 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from app.normalize.condition import developer_standard_match
+
 
 class Confidence(StrEnum):
     HIGH = "HIGH"
@@ -213,17 +215,17 @@ def _booleans(text: str, lowered: str) -> dict[str, ProposedFact]:
 
 
 def _condition(text: str, lowered: str) -> dict[str, ProposedFact]:
+    if match := developer_standard_match(text):
+        return {"condition": _high(
+            "developer_standard", _excerpt(text, match.span()), "Explicit condition"
+        )}
     patterns = (
-        (
-            "developer_standard",
-            r"\b(?:stan(?:ie)?\s+dewelopersk(?:i|im)|dewelopersk(?:i|im))\b",
-        ),
-        ("developer_standard", r"\bdo\s+wyko[n\u0144]czenia\b"),
         (
             "fully_renovated",
             r"\b(?:po\s+(?:generalnym\s+)?remoncie|[\u015bs]wie[\u017cz]o\s+po\s+remoncie)\b",
         ),
-        ("needs_renovation", r"\b(?:do\s+remontu|wymaga\s+remontu)\b"),
+        ("fully_renovated", r"\bgotow\w*\s+do\s+zamieszkania\b"),
+        ("needs_renovation", r"\b(?:do\s+(?:generalnego\s+)?remontu|wymaga\s+remontu)\b"),
         ("modern", r"\b(?:bardzo\s+dobry|nowoczesne)\b"),
     )
     for value, pattern in patterns:

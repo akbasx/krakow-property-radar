@@ -5,7 +5,12 @@ from html import escape
 from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
 from app.scoring import RecommendationClass
-from app.telegram.presentation import compact_market_context_lines, listing_link, source_label
+from app.telegram.presentation import (
+    compact_market_context_lines,
+    condition_label,
+    listing_link,
+    source_label,
+)
 
 
 def format_recommendation(candidate, translated_title=None):
@@ -169,20 +174,12 @@ def _recommendation_facts(listing) -> str:
     if listing.construction_year is not None:
         facts.append(f"🏗️ Built {listing.construction_year}")
     if listing.condition is not None and listing.condition.value != "unknown":
-        facts.append(f"🏗️ {_condition_label(listing.condition.value)}")
+        facts.append(f"🏗️ {condition_label(listing.condition)}")
     return " · ".join(facts)
 
 
 def _compact_market_context(context) -> list[str]:
     return compact_market_context_lines(context)
-
-
-def _condition_label(value: str) -> str:
-    return {
-        "developer_standard": "Developer standard",
-        "fully_renovated": "Fully renovated",
-        "needs_renovation": "Needs renovation",
-    }.get(value, value.replace("_", " ").title())
 
 
 def _listing_link(url):

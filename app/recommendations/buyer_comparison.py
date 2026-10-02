@@ -6,6 +6,7 @@ from itertools import combinations
 from app.analytics import relative_label_text
 from app.normalize import useful_layout_details
 from app.scoring import RecommendationClass
+from app.telegram.presentation import condition_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +229,7 @@ def _identity_and_core_lines(candidate, followup=None, evaluation=None) -> list[
         f"Cluster context: {_cluster_context(candidate)}",
         "Verified practical facts: "
         f"{', '.join(_verified_details(listing)) or 'none explicitly stated'}",
+        f"Condition: {condition_label(assessment.detected_condition)}",
         "Unknown/relevant facts: "
         f"{', '.join(_unknown_facts(candidate)) or 'none identified from this view'}",
         f"Market context: {_market_context(candidate.market_context)}",
@@ -321,8 +323,7 @@ def _fact(value) -> str:
 
 
 def _condition(candidate) -> str:
-    value = candidate.buyer_assessment.detected_condition.value
-    return "unknown" if value == "unknown" else value.replace("_", " ")
+    return condition_label(candidate.buyer_assessment.detected_condition)
 
 
 def _verified_details(listing) -> tuple[str, ...]:

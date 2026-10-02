@@ -6,6 +6,7 @@ from html import escape, unescape
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 from app.analytics import EvidenceQuality, ListingMarketContext
+from app.models.property_listing import PropertyCondition
 
 MAX_TRACKING_WRAPPER_DEPTH = 3
 MAX_PERCENT_DECODE_ROUNDS = 3
@@ -35,6 +36,20 @@ def source_label(source: str) -> str:
 
     readable = " ".join(source.replace("_", " ").replace("-", " ").split())
     return _SOURCE_LABELS.get(readable.casefold(), readable.title() or "Unknown")
+
+
+def condition_label(condition: PropertyCondition | str | None) -> str:
+    """Describe interior condition without implying that developer finish is habitable."""
+
+    return {
+        "developer_standard": "Developer standard (interior finishing required)",
+        "fully_renovated": "Renovated / move-in ready",
+        "needs_renovation": "Needs renovation",
+        "modern": "Modern",
+        "new": "New (interior finish unverified)",
+        "unknown": "Unknown",
+        None: "Unknown",
+    }.get(condition, str(condition).replace("_", " ").title())
 
 
 def compact_market_context_lines(context: ListingMarketContext | None) -> list[str]:

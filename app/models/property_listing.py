@@ -29,7 +29,12 @@ class MarketType(StrEnum):
 
 
 class PropertyCondition(StrEnum):
-    """Normalized property condition values."""
+    """Interior condition, separate from construction year and market type.
+
+    DEVELOPER_STANDARD requires interior finishing, not move-in-ready condition.
+    FULLY_RENOVATED also covers explicit move-in-ready evidence in the legacy model.
+    NEW is a legacy explicit value, not inferred from recent construction alone.
+    """
 
     NEW = "new"
     MODERN = "modern"

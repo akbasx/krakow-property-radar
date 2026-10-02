@@ -21,11 +21,22 @@ _FULLY_RENOVATED_PATTERNS: tuple[re.Pattern[str], ...] = (
 _MODERN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bwysoki\s+standard\b", re.IGNORECASE),
 )
-_NEW_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bstan\s+deweloperski\b", re.IGNORECASE),
-    re.compile(r"\bdo\s+wykończenia\b", re.IGNORECASE),
-    re.compile(r"\bnowe\b", re.IGNORECASE),
+_DEVELOPER_STANDARD = re.compile(r"\b(?:dewelopersk|developersk)(?:i|im)\b", re.I)
+_UNFINISHED = re.compile(r"\bdo\s+wyko[ńn]czenia\b", re.I)
+_NEW_UNIT_CONTEXT = re.compile(
+    r"\b(?:now(?:e|y|a|ego|ym)|rynek\s+pierwotny|deweloper\w*)\b", re.I
 )
+_UNIT_CONTEXT = re.compile(r"\b(?:mieszkan\w*|lokal\w*|apartament\w*|dom\w*)\b", re.I)
+
+
+def developer_standard_match(text: str) -> re.Match[str] | None:
+    """Recognize explicit developer finish, not building age or primary market alone."""
+
+    if match := _DEVELOPER_STANDARD.search(text):
+        return match
+    if _NEW_UNIT_CONTEXT.search(text) and _UNIT_CONTEXT.search(text):
+        return _UNFINISHED.search(text)
+    return None
 
 
 def classify_property_condition(text: str | None) -> PropertyCondition:
@@ -34,12 +45,12 @@ def classify_property_condition(text: str | None) -> PropertyCondition:
     if not text:
         return PropertyCondition.UNKNOWN
     normalized = " ".join(text.split())
+    if developer_standard_match(normalized):
+        return PropertyCondition.DEVELOPER_STANDARD
     if _matches_any(normalized, _FULLY_RENOVATED_PATTERNS):
         return PropertyCondition.FULLY_RENOVATED
     if _matches_any(normalized, _NEEDS_RENOVATION_PATTERNS):
         return PropertyCondition.NEEDS_RENOVATION
-    if _matches_any(normalized, _NEW_PATTERNS):
-        return PropertyCondition.NEW
     if _matches_any(normalized, _MODERN_PATTERNS):
         return PropertyCondition.MODERN
     return PropertyCondition.UNKNOWN
