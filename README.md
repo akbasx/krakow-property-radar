@@ -169,8 +169,8 @@ alert. Each accepted card uses the same normalization, filter, score, persistenc
 deduplication, benchmark, and buyer-ranking pipeline as email inventory, but creates no
 Telegram outbox intent or translation request. Re-importing unchanged pages is safe.
 
-Otodom, OLX, and Morizon apartment result snapshots have dedicated local parsers.
-Morizon house snapshots still require representative saved samples. Morizon seeds
+Otodom, OLX, and Morizon apartment/house result snapshots have dedicated local parsers.
+Morizon house support is verified on the manually saved one-page search snapshot. Morizon seeds
 preserve all existing facts and prices on matched records rather than replacing richer
 inventory with sparse cards. Only observation timestamps may advance.
 `nieruchomosci_online` and `domiporta` directories are reserved but unsupported until a saved sample
@@ -195,6 +195,11 @@ It makes no website requests, follows no links, and performs no browser automati
 it never initializes a database or imports records. Review its mismatches/skips before
 any separately authorized production import. Normal and promoted cards share the
 observed result-card selectors; navigation and cards outside the result section are ignored.
+The one-page house snapshot has no pagination: its house-search heading and breadcrumb
+identify the result section, while the validated `sprzedaz-dom-` offer path determines
+each card's type. Explicit house usable-area contradictions are skipped for review.
+The read-only audit flags identity/type conflicts against existing records and between
+snapshots, returning a nonzero status without importing anything.
 
 JSON accepts either a list of flat objects, `{"listings": [...]}`, or rows shaped as
 `{"first_seen_at": "...", "last_seen_at": "...", "listing": {...}}`. CSV uses one

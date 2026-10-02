@@ -22,6 +22,8 @@ def print_parser_audit(parsed) -> bool:
     print(f"RAW CARDS: {parsed.cards_found}")
     print(f"VALID CARDS: {parsed.cards_found - parsed.card_failures}")
     print(f"INVALID CARDS: {parsed.card_failures}")
+    for field in ("canonical_url", "price", "area", "rooms", "location"):
+        print(f"MISSING {field.upper()}: {parsed.failure_reasons.get('missing_' + field, 0)}")
     print(f"UNIQUE IDENTITIES: {len(listings)}")
     print(f"DUPLICATES (valid cards): {parsed.duplicates}")
     if parsed.encountered_identities:
@@ -45,16 +47,18 @@ def print_parser_audit(parsed) -> bool:
     else:
         print(f"EXISTING DB IDENTITIES: {matches}")
         print(f"NEW IDENTITIES: {len(listings) - matches}")
-    print(f"IDENTITY MISMATCHES: {len(mismatches)}")
+    db_type_conflicts = sum("TYPE CONFLICT" in message for message in mismatches)
+    snapshot_type_conflicts = parsed.failure_reasons.get("identity_type_conflict", 0)
+    print(f"IDENTITY MISMATCHES: {len(mismatches) - db_type_conflicts}")
+    print(f"CROSS-TYPE CONFLICTS: {db_type_conflicts + snapshot_type_conflicts}")
     for mismatch in mismatches[:20]:
         print(mismatch)
     for item in listings[:5]:
         print(f"SAMPLE {item.source}:{item.source_listing_id} | {item.price_pln:,} PLN | "
               f"{item.area_m2:g} m² | {item.rooms} rooms | {item.description.splitlines()[0]} | "
               f"{item.title} | {item.url}")
-    print("House snapshots still required for Morizon.")
     print("No import performed. No DB writes, events, outbox records, or Telegram sends.")
-    return bool(mismatches)
+    return bool(mismatches or snapshot_type_conflicts)
 
 
 def _compare_existing(listings) -> tuple[int | None, list[str]]:
@@ -63,8 +67,10 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
     try:
         uri = f"file:{DATABASE_PATH.resolve().as_posix()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as connection:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(listings)")}
+            type_column = "property_type" if "property_type" in columns else "NULL"
             rows = connection.execute(
-                "SELECT id, source, source_listing_id, url FROM listings"
+                f"SELECT id, source, source_listing_id, url, {type_column} FROM listings"
             ).fetchall()
             has_aliases = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='listing_identity_aliases'"
@@ -74,19 +80,31 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
             ).fetchall() if has_aliases else []
     except sqlite3.Error:
         return None, []
-    existing = {(source, identity) for _, source, identity, _ in rows}
+    existing = {(source, identity) for _, source, identity, _, _ in rows}
     alias_targets = {(source, identity): listing_id for source, identity, listing_id in aliases}
     existing.update(alias_targets)
     matches = sum((item.source, item.source_listing_id) in existing for item in listings)
     parsed_ids = {item.source_listing_id for item in listings if item.source == "morizon"}
     urls = {item.url: item.source_listing_id for item in listings if item.source == "morizon"}
+    parsed_types = {(item.source, item.source_listing_id): item.property_type.value
+                    for item in listings}
     mismatches = []
-    for db_id, source, identity, raw_url in rows:
+    for db_id, source, identity, raw_url, property_type in rows:
         if source != "morizon":
             continue
         url = canonical_morizon_url(raw_url)
         token = morizon_identity(url) if url else None
         evidenced_id = urls.get(url) or (token if token in parsed_ids else None)
+        local_type = parsed_types.get((source, identity))
+        if local_type is None:
+            local_type = next((parsed_types[key] for key, target in alias_targets.items()
+                               if target == db_id and key in parsed_types), None)
+        local_type = local_type or parsed_types.get((source, evidenced_id))
+        if property_type and local_type and property_type != local_type:
+            mismatches.append(
+                f"STOP: TYPE CONFLICT DB{db_id} {identity}: "
+                f"stored={property_type}; snapshot={local_type}"
+            )
         if (evidenced_id and identity != evidenced_id
                 and alias_targets.get((source, evidenced_id)) != db_id):
             mismatches.append(

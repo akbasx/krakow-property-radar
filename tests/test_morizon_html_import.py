@@ -70,7 +70,7 @@ def test_normal_promoted_cards_and_scoped_boundary():
     "https://user:secret@www.morizon.pl/oferta/sprzedaz-mieszkanie-test-mzn1",
     "https://www.morizon.pl:444/oferta/sprzedaz-mieszkanie-test-mzn1",
     "javascript:alert(1)", "data:text/plain,test", "file:///test",
-    "https://www.morizon.pl/account", "/oferta/sprzedaz-dom-test-mzn1",
+    "https://www.morizon.pl/account", "/oferta/sprzedaz-dzialka-test-mzn1",
     "https://www.morizon.pl/oferta/sprzedaz-mieszkanie-test%2fmzn1",
 ])
 def test_untrusted_or_non_apartment_destinations_rejected(href):

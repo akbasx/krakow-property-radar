@@ -93,6 +93,13 @@ def parse_manual_backfill(
         for seed in result.seeds:
             identity = (seed.listing.source, seed.listing.source_listing_id)
             if identity in unique:
+                if unique[identity].listing.property_type != seed.listing.property_type:
+                    card_failures += 1
+                    failure_reasons["identity_type_conflict"] += 1
+                    failure_contexts.append(
+                        f"{input_path.name}: {identity[1]}: identity_type_conflict"
+                    )
+                    continue
                 duplicates += 1
                 across_file_duplicates += 1
                 continue
