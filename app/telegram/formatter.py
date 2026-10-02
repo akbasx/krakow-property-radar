@@ -10,7 +10,7 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
 from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
-from app.telegram.presentation import listing_link
+from app.telegram.presentation import compact_market_context_lines, listing_link
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -344,28 +344,7 @@ def _present_caution(reason: str) -> str:
 def _compact_market_context(context) -> str:
     """Keep comparison evidence readable without presenting it as valuation."""
 
-    relation = "below" if context.delta_percent < 0 else "above"
-    return "\n".join(
-        [
-            "📊 MARKET",
-            f"{context.listing_price_per_m2:,.0f} PLN/m²",
-            f"Area median: {context.benchmark_median_price_per_m2:,.0f} PLN/m²",
-            f"≈ {abs(context.delta_percent):.1f}% {relation} known inventory",
-            f"Evidence: {context.evidence_quality.value.title()}",
-            context.caveat,
-        ]
-    )
-    direction = "below" if context.delta_percent < 0 else "above"
-    lines = [
-        "MARKET",
-        f"{context.listing_price_per_m2:,.0f} PLN/m² vs "
-        f"{context.benchmark_median_price_per_m2:,.0f} PLN/m² median "
-        f"({context.delta_percent:+.1f}%, {direction})",
-        f"{escape(context.benchmark_scope_label)} · n={context.benchmark_sample_size} · "
-        f"evidence {context.evidence_quality.value.lower()}",
-        context.caveat,
-    ]
-    return "\n".join(lines)
+    return "\n".join(compact_market_context_lines(context))
 
 
 def _condition_label(value: str) -> str:

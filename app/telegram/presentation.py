@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from html import escape, unescape
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
+from app.analytics import EvidenceQuality, ListingMarketContext
+
 MAX_TRACKING_WRAPPER_DEPTH = 3
 MAX_PERCENT_DECODE_ROUNDS = 3
 _OTODOM_HOSTS = {"otodom.pl", "www.otodom.pl"}
@@ -13,6 +15,29 @@ _OTODOM_OFFER_PATH = re.compile(
     r"/(?:pl/)?oferta/[^/\x00-\x20?#]+-ID[A-Za-z0-9]+(?:\.html)?\Z"
 )
 _TARGET_PARAMETERS = {"url", "target", "redirect"}
+
+
+def compact_market_context_lines(context: ListingMarketContext | None) -> list[str]:
+    """Render coverage-aware context without changing the analytical evidence."""
+
+    if context is None:
+        return []
+    if context.evidence_quality is EvidenceQuality.LOW:
+        return [
+            "📊 MARKET",
+            "Market context: insufficient local evidence",
+            "Evidence: Low",
+            context.caveat,
+        ]
+    relation = "below" if context.delta_percent < 0 else "above"
+    return [
+        "📊 MARKET",
+        f"{context.listing_price_per_m2:,.0f} PLN/m²",
+        f"Area median: {context.benchmark_median_price_per_m2:,.0f} PLN/m²",
+        f"≈ {abs(context.delta_percent):.1f}% {relation} known inventory",
+        f"Evidence: {context.evidence_quality.value.title()}",
+        context.caveat,
+    ]
 
 
 @dataclass(frozen=True, slots=True)

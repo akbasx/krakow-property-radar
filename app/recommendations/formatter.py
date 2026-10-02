@@ -5,7 +5,7 @@ from html import escape
 from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
 from app.scoring import RecommendationClass
-from app.telegram.presentation import listing_link
+from app.telegram.presentation import compact_market_context_lines, listing_link
 
 
 def format_recommendation(candidate, translated_title=None):
@@ -181,17 +181,7 @@ def _recommendation_facts(listing) -> str:
 
 
 def _compact_market_context(context) -> list[str]:
-    if context is None:
-        return []
-    relation = "below" if context.delta_percent < 0 else "above"
-    return [
-        "📊 MARKET",
-        f"{context.listing_price_per_m2:,.0f} PLN/m²",
-        f"Area median: {context.benchmark_median_price_per_m2:,.0f} PLN/m²",
-        f"≈ {abs(context.delta_percent):.1f}% {relation} known inventory",
-        f"Evidence: {context.evidence_quality.value.title()}",
-        context.caveat,
-    ]
+    return compact_market_context_lines(context)
 
 
 def _condition_label(value: str) -> str:
