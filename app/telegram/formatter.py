@@ -10,7 +10,7 @@ from app.models.property_listing import PropertyListing
 from app.monitoring.service import MonitoringResult
 from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
-from app.telegram.presentation import compact_market_context_lines, listing_link
+from app.telegram.presentation import compact_market_context_lines, listing_link, source_label
 
 PARKING_UNKNOWN_REASON = "Parking is required but its availability is unknown."
 OUTSIDE_CITY_REASON_PREFIX = "Listing is outside the preferred city;"
@@ -90,7 +90,7 @@ class TelegramMessageFormatter:
             sections.append(market_section)
         sections.append(
             f"{listing_link(listing.url)}\n"
-            f"Source: {escape(_source_name(listing.source))}"
+            f"Source: {escape(source_label(listing.source))}"
         )
         return "\n\n".join(sections)
 
@@ -271,10 +271,6 @@ def _format_percentage(value: Decimal) -> str:
 
 def _clean_text(value: str) -> str:
     return " ".join(value.split())
-
-
-def _source_name(source: str) -> str:
-    return source.replace("_", " ").title()
 
 
 def _assessment(result: MonitoringResult):

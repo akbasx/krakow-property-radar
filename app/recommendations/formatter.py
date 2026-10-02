@@ -5,7 +5,7 @@ from html import escape
 from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
 from app.scoring import RecommendationClass
-from app.telegram.presentation import compact_market_context_lines, listing_link
+from app.telegram.presentation import compact_market_context_lines, listing_link, source_label
 
 
 def format_recommendation(candidate, translated_title=None):
@@ -59,7 +59,7 @@ def format_recommendation(candidate, translated_title=None):
     lines.extend([
         "", f"Recently seen: {candidate.last_seen.date()} (availability unverified)",
         listing_link(listing.url),
-        f"Source: {escape(listing.source.title())}",
+        f"Source: {escape(source_label(listing.source))}",
     ])
     return "\n".join(lines)
 
@@ -144,7 +144,7 @@ def _format_compact_recommendation(
             "CHECK", *[f"• {escape(reason)}" for reason in check_reasons[:check_limit]]
         ])
     lines.extend(_compact_market_context(candidate.market_context))
-    lines.extend([listing_link(listing.url), f"Source: {escape(listing.source.title())}"])
+    lines.extend([listing_link(listing.url), f"Source: {escape(source_label(listing.source))}"])
     return "\n\n".join(part for part in lines if part)
 
 

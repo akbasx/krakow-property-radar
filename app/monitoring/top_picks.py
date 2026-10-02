@@ -14,6 +14,7 @@ from app.database import ListingRepository, create_database_engine, initialize_d
 from app.models.property_listing import PropertyType
 from app.recommendations.lock import delivery_lock
 from app.recommendations.service import RecommendationService, RecommendationSettings
+from app.telegram.presentation import source_label
 
 TABLE_HEADER = (
     "DB ID | Personal | Buyer score | Confidence | Recommendation | Type | Location | "
@@ -37,7 +38,7 @@ def format_candidates(candidates) -> str:
             f"{assessment.confidence} | {assessment.recommendation_class} | "
             f"{listing.property_type} | {location} | "
             f"{listing.price_pln:,} PLN | {listing.area_m2:g} m² | "
-            f"{listing.rooms} | {listing.source} | {listing.title}"
+            f"{listing.rooms} | {source_label(listing.source)} | {listing.title}"
         )
         if candidate.translated_title_tr:
             lines.append(f"  🇹🇷 {candidate.translated_title_tr}")

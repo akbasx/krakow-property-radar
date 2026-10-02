@@ -16,6 +16,26 @@ _OTODOM_OFFER_PATH = re.compile(
 )
 _TARGET_PARAMETERS = {"url", "target", "redirect"}
 
+_SOURCE_LABELS = {
+    "otodom": "Otodom",
+    "olx": "OLX",
+    "morizon": "Morizon",
+    "gratka": "Gratka",
+    "nieruchomosci online": "Nieruchomosci Online",
+    "domiporta": "Domiporta",
+    "mock": "Mock",
+}
+
+
+def source_label(source: str) -> str:
+    """Display a source without changing its stored or matching identity.
+
+    Return plain text; HTML renderers must escape it at their output boundary.
+    """
+
+    readable = " ".join(source.replace("_", " ").replace("-", " ").split())
+    return _SOURCE_LABELS.get(readable.casefold(), readable.title() or "Unknown")
+
 
 def compact_market_context_lines(context: ListingMarketContext | None) -> list[str]:
     """Render coverage-aware context without changing the analytical evidence."""
