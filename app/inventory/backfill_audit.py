@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
+from app.inventory.gratka_html import canonical_gratka_url, gratka_identity
 from app.inventory.morizon_html import canonical_morizon_url, morizon_identity
 
 DATABASE_PATH = Path("data/property_radar.db")
@@ -22,6 +23,12 @@ def print_parser_audit(parsed) -> bool:
     print(f"RAW CARDS: {parsed.cards_found}")
     print(f"VALID CARDS: {parsed.cards_found - parsed.card_failures}")
     print(f"INVALID CARDS: {parsed.card_failures}")
+    if any(item.source == "gratka" for item in listings) or (
+        "unsupported_gratka_offer_identity" in parsed.failure_reasons
+    ):
+        unsupported = parsed.failure_reasons.get("unsupported_gratka_offer_identity", 0)
+        print(f"UNSUPPORTED GRATKA /oi/ CARDS: {unsupported}")
+        print(f"OTHER INVALID CARDS: {parsed.card_failures - unsupported}")
     for field in ("canonical_url", "price", "area", "rooms", "location"):
         print(f"MISSING {field.upper()}: {parsed.failure_reasons.get('missing_' + field, 0)}")
     print(f"UNIQUE IDENTITIES: {len(listings)}")
@@ -37,6 +44,11 @@ def print_parser_audit(parsed) -> bool:
     print(f"IDENTITY FALLBACK COUNT (unique): {fallback}")
     print(f"EXPLICIT MZN IDENTITIES (unique): "
           f"{sum(item.source_listing_id.startswith('mzn') for item in listings)}")
+    if any(item.source == "gratka" for item in listings):
+        gratka_ids = sum(item.source == "gratka" and item.source_listing_id.isdigit()
+                         for item in listings)
+        print(f"EXPLICIT GRATKA IDS (unique): {gratka_ids}")
+        print(f"PROMOTED GRATKA CARDS: {parsed.promoted_cards}")
     print(f"AMBIGUOUS/SKIPPED COUNT: {parsed.card_failures + parsed.files_failed}")
     for context in parsed.failure_contexts:
         print(f"SKIPPED: {context}")
@@ -84,17 +96,24 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
     alias_targets = {(source, identity): listing_id for source, identity, listing_id in aliases}
     existing.update(alias_targets)
     matches = sum((item.source, item.source_listing_id) in existing for item in listings)
-    parsed_ids = {item.source_listing_id for item in listings if item.source == "morizon"}
-    urls = {item.url: item.source_listing_id for item in listings if item.source == "morizon"}
+    helpers = {"morizon": (canonical_morizon_url, morizon_identity),
+               "gratka": (canonical_gratka_url, gratka_identity)}
+    parsed_ids = {(item.source, item.source_listing_id) for item in listings}
+    urls = {(item.source, item.url): item.source_listing_id for item in listings}
+    if any(item.source == "gratka" for item in listings):
+        print(f"EXISTING PRODUCTION GRATKA RECORDS: {sum(row[1] == 'gratka' for row in rows)}")
     parsed_types = {(item.source, item.source_listing_id): item.property_type.value
                     for item in listings}
     mismatches = []
     for db_id, source, identity, raw_url, property_type in rows:
-        if source != "morizon":
+        if source not in helpers:
             continue
-        url = canonical_morizon_url(raw_url)
-        token = morizon_identity(url) if url else None
-        evidenced_id = urls.get(url) or (token if token in parsed_ids else None)
+        canonicalize, identity_from_url = helpers[source]
+        url = canonicalize(raw_url)
+        token = identity_from_url(url) if url else None
+        evidenced_id = urls.get((source, url)) or (
+            token if (source, token) in parsed_ids else None
+        )
         local_type = parsed_types.get((source, identity))
         if local_type is None:
             local_type = next((parsed_types[key] for key, target in alias_targets.items()

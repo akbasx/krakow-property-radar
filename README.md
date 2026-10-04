@@ -169,7 +169,7 @@ alert. Each accepted card uses the same normalization, filter, score, persistenc
 deduplication, benchmark, and buyer-ranking pipeline as email inventory, but creates no
 Telegram outbox intent or translation request. Re-importing unchanged pages is safe.
 
-Otodom, OLX, and Morizon apartment/house result snapshots have dedicated local parsers.
+Otodom, OLX, Morizon, and Gratka apartment/house result snapshots have dedicated local parsers.
 Morizon house support is verified on the manually saved one-page search snapshot. Morizon seeds
 preserve all existing facts and prices on matched records rather than replacing richer
 inventory with sparse cards. Only observation timestamps may advance.
@@ -181,6 +181,7 @@ contains all mandatory card facts reliably; the command reports them instead of 
 .\.venv\Scripts\python.exe -m app.inventory.backfill --all
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --preview
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source morizon --path .\data\manual_inventory\morizon --dry-run
+.\.venv\Scripts\python.exe -m app.inventory.backfill --source gratka --path .\data\manual_inventory\gratka --dry-run
 .\.venv\Scripts\python.exe -m app.inventory.backfill_report
 .\.venv\Scripts\python.exe -m app.monitoring.shortlist --limit 20
 .\.venv\Scripts\python.exe -m app.monitoring.buyer_ranking --limit 30
@@ -200,6 +201,18 @@ identify the result section, while the validated `sprzedaz-dom-` offer path dete
 each card's type. Explicit house usable-area contradictions are skipped for review.
 The read-only audit flags identity/type conflicts against existing records and between
 snapshots, returning a nonzero status without importing anything.
+
+Gratka access/compliance: only HTML saved manually by the user is read. The adapter
+does not request websites, follow links, or automate a browser. Normal and promoted
+cards share the observed DOM selectors; the numeric `/ob/<id>` offer identity matches
+the Gmail parser. Only `/ob/<id>` offers can seed inventory. Valid `/oi/<id>` URLs
+are skipped as `unsupported_gratka_offer_identity`: their individual-property semantics
+are unproven, and the existing Gmail parser does not support them. URL/token utilities
+remain available for diagnostics only. Opaque trackers and paths
+without a provable offer token are skipped. No URL is guessed from a title or price.
+Matched inventory uses preserve-existing protection. Use `--dry-run` to inspect skips,
+numeric identities and type conflicts through SQLite `mode=ro` before any separately
+authorized import. Missing prices and explicit room/usable-area contradictions are skipped.
 
 JSON accepts either a list of flat objects, `{"listings": [...]}`, or rows shaped as
 `{"first_seen_at": "...", "last_seen_at": "...", "listing": {...}}`. CSV uses one

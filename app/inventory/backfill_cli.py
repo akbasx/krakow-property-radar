@@ -74,7 +74,10 @@ def _print_summary(parsed, summary) -> None:
     print(f"Duplicate cards/files skipped: {parsed.duplicates}")
     print(f"  Within-file duplicate cards: {parsed.within_file_duplicates}")
     print(f"  Across-file duplicate cards: {parsed.across_file_duplicates}")
-    print(f"Malformed/incomplete cards skipped: {parsed.card_failures}")
+    unsupported = parsed.failure_reasons.get("unsupported_gratka_offer_identity", 0)
+    print(f"Malformed/incomplete cards skipped: {parsed.card_failures - unsupported}")
+    if unsupported:
+        print(f"Unsupported Gratka /oi/ cards skipped: {unsupported}")
     if parsed.failure_reasons:
         print("Skipped-card reasons:")
         for reason, count in sorted(parsed.failure_reasons.items()):
