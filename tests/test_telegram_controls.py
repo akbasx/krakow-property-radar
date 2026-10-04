@@ -17,6 +17,11 @@ from app.database.models import (
     TelegramControlState,
 )
 from app.deduplication import MatchType
+from app.recommendations.decisions import (
+    BuyerDecision,
+    BuyerDecisionService,
+    migrate_legacy_decisions,
+)
 from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.sources import MockSourceAdapter
 from app.telegram.control import (
@@ -65,6 +70,7 @@ def make_services(tmp_path: Path):
     engine = create_database_engine(f"sqlite:///{tmp_path / 'telegram-controls.db'}")
     initialize_database(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
+    migrate_legacy_decisions(factory)
     repository = ListingRepository(factory)
     api = FakeControlApi()
     controls = TelegramControlService(BuyerFollowupService(factory), api, allowed_user_id=123)
@@ -133,12 +139,12 @@ def test_keyboard_hides_invalid_actions_for_current_status() -> None:
     rejected = str(build_followup_keyboard(65, FollowupStatus.REJECTED))
 
     assert "fu:65:CONTACTED" not in contacted
-    assert "fu:65:NEEDS_INFO" not in contacted
+    assert "fu:65:NEEDS_INFO" in contacted
     assert "fu:65:VIEWING" in contacted
     assert "fu:65:VIEWED" in viewing_booked
     assert "fu:65:REJECTED" in viewing_booked
-    assert "fu:65:REJECTED" not in rejected
-    assert rejected.count("fu:65:") == 1
+    assert "fu:65:REJECTED" in rejected
+    assert "fu:65:FAVORITE" in rejected
 
 
 @pytest.mark.parametrize(
@@ -150,7 +156,7 @@ def test_keyboard_hides_invalid_actions_for_current_status() -> None:
         ("REJECTED", FollowupStatus.REJECTED),
     ],
 )
-def test_authorized_callback_uses_existing_followup_state(
+def test_authorized_callback_separates_personal_choice_from_shared_followup(
     tmp_path: Path, action: str, expected: FollowupStatus
 ) -> None:
     engine, _, repository, api, controls, state = make_services(tmp_path)
@@ -158,10 +164,25 @@ def test_authorized_callback_uses_existing_followup_state(
 
     controls.process_update(callback(1, listing_id, action))
 
-    assert BuyerFollowupService(repository.session_factory).get(listing_id).status is expected
-    assert api.answers[-1] == ("callback-1", f"Follow-up: {expected.value}")
+    if action == "CONTACTED":
+        assert BuyerFollowupService(repository.session_factory).get(listing_id).status is expected
+        assert api.answers[-1] == ("callback-1", f"Follow-up: {expected.value}")
+    else:
+        personal = BuyerDecision("INTERESTED" if action == "FAVORITE" else action)
+        assert (
+            BuyerDecisionService(repository.session_factory, [123])
+            .get(listing_id)
+            .decision_for(123)
+            is personal
+        )
+        assert (
+            BuyerFollowupService(repository.session_factory).get(listing_id).status
+            is FollowupStatus.NEW
+        )
+        assert api.answers[-1] == ("callback-1", f"Your decision: {personal.value}")
     refreshed = api.refreshes[-1]["reply_markup"]
-    assert f"Follow-up: {expected.value.replace('_', ' ')}" in str(refreshed)
+    workflow = expected if action == "CONTACTED" else FollowupStatus.NEW
+    assert f"Follow-up: {workflow.value.replace('_', ' ')}" in str(refreshed)
     engine.dispose()
 
 
@@ -351,9 +372,9 @@ def test_confirmed_duplicates_share_callback_state_but_possible_records_do_not(
 
     controls.process_update(callback(1, first, "FAVORITE"))
 
-    service = BuyerFollowupService(factory)
-    assert service.get(second).status is FollowupStatus.FAVORITE
-    assert service.get(third).status is FollowupStatus.NEW
+    service = BuyerDecisionService(factory, [123])
+    assert service.get(second).decision_for(123) is BuyerDecision.INTERESTED
+    assert service.get(third).decision_for(123) is None
     engine.dispose()
 
 
@@ -368,7 +389,10 @@ def test_worker_persists_offset_and_ignores_old_or_malformed_updates(tmp_path: P
 
     assert worker.run_once() == 2
     assert state.last_update_id() == 5
-    assert BuyerFollowupService(factory).get(listing_id).status is FollowupStatus.NEEDS_INFO
+    assert (
+        BuyerDecisionService(factory, [123]).get(listing_id).decision_for(123)
+        is BuyerDecision.NEEDS_INFO
+    )
     assert worker.run_once() == 0
     with factory() as session:
         assert session.get(TelegramControlState, 1).last_update_id == 5

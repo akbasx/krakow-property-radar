@@ -14,12 +14,14 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine, initialize_database
 from app.recommendations.buyer_comparison import follow_up_questions
+from app.recommendations.decisions import BuyerDecision, BuyerDecisionService, format_decisions
 from app.recommendations.followup import (
     BuyerFollowupService,
     FollowupStatus,
     parse_warsaw_viewing,
 )
 from app.recommendations.service import RecommendationService, RecommendationSettings
+from app.telegram.settings import BuyerSettings
 
 _DATABASE_PATH = Path("data/property_radar.db")
 
@@ -37,6 +39,7 @@ def main(argv=None) -> int:
     status_parser = subparsers.add_parser("set-status", help="Set buyer follow-up status.")
     status_parser.add_argument("listing_id", type=int, metavar="DB_ID")
     status_parser.add_argument("status", choices=[item.value for item in FollowupStatus])
+    status_parser.add_argument("--user-id", type=int, help="Buyer identity for a personal choice.")
     status_parser.add_argument(
         "--force",
         action="store_true",
@@ -50,6 +53,7 @@ def main(argv=None) -> int:
     )
     reject_parser.add_argument("listing_id", type=int, metavar="DB_ID")
     reject_parser.add_argument("reason")
+    reject_parser.add_argument("--user-id", type=int, help="Reject only for this buyer.")
     viewing_parser = subparsers.add_parser(
         "book-viewing", help="Book a viewing in Europe/Warsaw time."
     )
@@ -93,6 +97,25 @@ def _mutate(args, path: Path) -> int:
     try:
         initialize_database(engine)
         service = BuyerFollowupService(sessionmaker(engine, expire_on_commit=False))
+        personal_status = (
+            args.status
+            if args.command == "set-status"
+            else ("REJECTED" if args.command == "reject" else None)
+        )
+        if personal_status in {"FAVORITE", "REJECTED", "NEEDS_INFO"} and args.user_id is not None:
+            buyers = BuyerSettings.from_environment()
+            decisions = BuyerDecisionService(
+                service.session_factory, buyers.require_allowed_user_ids()
+            )
+            decision = BuyerDecision(
+                "INTERESTED" if personal_status == "FAVORITE" else personal_status
+            )
+            snapshot = decisions.set_decision(args.listing_id, args.user_id, decision)
+            if args.command == "reject":
+                service.add_note(args.listing_id, args.reason)
+            print(f"DB {snapshot.listing_id}")
+            print(format_decisions(snapshot, dict(buyers.display_labels)))
+            return 0
         if args.command == "set-status":
             snapshot = service.set_status(
                 args.listing_id, FollowupStatus(args.status), force=args.force

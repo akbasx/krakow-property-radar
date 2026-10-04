@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
+from app.recommendations.decisions import BuyerDecisionService
 from app.recommendations.followup import BuyerFollowupService
 from app.telegram.client import TelegramClient
 from app.telegram.control import (
@@ -33,18 +34,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     settings = TelegramSettings.from_environment()
-    allowed_user_id = settings.require_allowed_user_id()
+    allowed_user_ids = settings.require_allowed_user_ids()
     engine = create_database_engine(f"sqlite:///{_DATABASE_PATH.as_posix()}")
     try:
         initialize_database(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
+        BuyerDecisionService(factory, allowed_user_ids).require_ready()
         client = TelegramClient(settings)
         worker = TelegramControlWorker(
             client,
             TelegramControlService(
                 BuyerFollowupService(factory),
                 client,
-                allowed_user_id=allowed_user_id,
+                allowed_user_ids=allowed_user_ids,
+                buyer_labels=dict(settings.buyer_labels),
             ),
             TelegramControlStateService(factory),
         )

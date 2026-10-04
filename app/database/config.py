@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 
 from app.database.models import Base
@@ -13,7 +13,14 @@ DEFAULT_DATABASE_URL = "sqlite:///data/property_radar.db"
 def create_database_engine(database_url: str = DEFAULT_DATABASE_URL) -> Engine:
     """Create an unconnected SQLAlchemy engine for the configured database URL."""
 
-    return create_engine(database_url)
+    engine = create_engine(database_url)
+    if engine.dialect.name == "sqlite":
+
+        @event.listens_for(engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            connection.execute("PRAGMA foreign_keys=ON")
+
+    return engine
 
 
 def initialize_database(engine: Engine) -> None:
