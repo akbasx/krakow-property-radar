@@ -2,10 +2,17 @@
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
 from app.database.models import TelegramControlState
+from app.recommendations.decisions import (
+    BuyerDecision,
+    BuyerDecisionService,
+    DecisionFilter,
+    format_decisions,
+)
 from app.recommendations.followup import BuyerFollowupService, FollowupStatus, parse_warsaw_viewing
 from app.telegram.controls import action_status, build_followup_keyboard, parse_followup_callback
 
@@ -63,11 +70,19 @@ class TelegramControlService:
         followups: BuyerFollowupService,
         api: TelegramControlApi,
         *,
-        allowed_user_id: int,
+        allowed_user_id: int | None = None,
+        allowed_user_ids: Sequence[int] = (),
+        buyer_labels: Mapping[int, str] | None = None,
     ) -> None:
         self._followups = followups
         self._api = api
-        self._allowed_user_id = allowed_user_id
+        ids = tuple(allowed_user_ids) or ((allowed_user_id,) if allowed_user_id else ())
+        if allowed_user_id is not None and allowed_user_id not in ids:
+            raise ValueError("Legacy allowed user must be included in the active buyers.")
+        self._decisions = BuyerDecisionService(followups.session_factory, ids)
+        self._decisions.require_ready()
+        self._allowed_user_ids = frozenset(self._decisions.active_buyer_ids)
+        self._buyer_labels = dict(buyer_labels or {})
 
     def process_update(self, update: object) -> None:
         """Process one structurally valid update; malformed input is intentionally inert."""
@@ -87,7 +102,7 @@ class TelegramControlService:
         user_id = _nested_int(callback, "from", "id")
         if not isinstance(callback_id, str):
             return
-        if user_id != self._allowed_user_id:
+        if user_id not in self._allowed_user_ids:
             self._answer(callback_id, "Not authorized.")
             LOGGER.warning("Unauthorized Telegram follow-up callback ignored.")
             return
@@ -97,7 +112,13 @@ class TelegramControlService:
             return
         listing_id, action = parsed
         if action == "STATUS":
-            self._answer(callback_id, "Use the buttons below to update follow-up.")
+            try:
+                snapshot = self._decisions.get(listing_id)
+            except LookupError, ValueError:
+                self._answer(callback_id, "Unable to read this property.")
+                return
+            self._answer(callback_id, format_decisions(snapshot, self._buyer_labels)[:200])
+            self._refresh_controls(callback, self._followups.get(listing_id))
             return
         if action == "VIEWING":
             self._answer(callback_id, f"Send /viewing {listing_id} YYYY-MM-DD HH:MM")
@@ -105,21 +126,37 @@ class TelegramControlService:
         status = action_status(action)
         assert status is not None
         try:
-            snapshot = self._followups.set_status(listing_id, status)
+            personal = {
+                "FAVORITE": BuyerDecision.INTERESTED,
+                "REJECTED": BuyerDecision.REJECTED,
+                "NEEDS_INFO": BuyerDecision.NEEDS_INFO,
+            }.get(action)
+            if personal is not None:
+                self._decisions.set_decision(listing_id, user_id, personal)
+                snapshot = self._followups.get(listing_id)
+            else:
+                snapshot = self._followups.set_status(listing_id, status)
         except LookupError, ValueError:
             self._answer(callback_id, "Unable to update this property.")
             return
-        self._answer(callback_id, f"Follow-up: {snapshot.status.value}")
+        self._answer(
+            callback_id,
+            (
+                f"Your decision: {personal.value}"
+                if personal is not None
+                else f"Follow-up: {snapshot.status.value}"
+            ),
+        )
         self._refresh_controls(callback, snapshot)
         LOGGER.info(
-            "Telegram follow-up callback applied: listing_id=%s status=%s",
+            "Telegram property action applied: listing_id=%s action=%s",
             snapshot.listing_id,
-            snapshot.status.value,
+            action,
         )
 
     def _process_command(self, message: dict[str, object]) -> None:
         user_id = _nested_int(message, "from", "id")
-        if user_id != self._allowed_user_id:
+        if user_id not in self._allowed_user_ids:
             return
         chat_id = _nested_int(message, "chat", "id")
         text = message.get("text")
@@ -127,6 +164,9 @@ class TelegramControlService:
             return
         parts = text.strip().split()
         command = parts[0].split("@", 1)[0] if parts else ""
+        if command in {"/shortlist", "/shared", "/decisions"}:
+            self._process_decision_command(chat_id, user_id, command, parts)
+            return
         if command == "/viewed":
             self._process_viewed_command(chat_id, parts)
             return
@@ -170,6 +210,45 @@ class TelegramControlService:
             "Use the CLI to add detailed viewing observations.",
         )
 
+    def _process_decision_command(
+        self,
+        chat_id: int,
+        user_id: int,
+        command: str,
+        parts: list[str],
+    ) -> None:
+        try:
+            if command == "/decisions":
+                if len(parts) != 2:
+                    raise ValueError
+                snapshot = self._decisions.get(int(parts[1]))
+                followup = self._followups.get(snapshot.listing_id)
+                self._reply(
+                    chat_id,
+                    f"DB {snapshot.listing_id} | {followup.status.value}\n"
+                    + format_decisions(snapshot, self._buyer_labels),
+                )
+                return
+            if len(parts) != 1:
+                raise ValueError
+            filter_ = DecisionFilter.SHARED if command == "/shared" else DecisionFilter.INTERESTED
+            snapshots = self._decisions.query(filter_, user_id=user_id)
+            lines = ["Shared shortlist" if command == "/shared" else "Your interested properties"]
+            # Bound each reply and explicitly limit larger lists.
+            for snapshot in snapshots[:20]:
+                lines.append(
+                    f"DB {snapshot.listing_id}\n" + format_decisions(snapshot, self._buyer_labels)
+                )
+            if not snapshots:
+                lines.append("None.")
+            if len(snapshots) > 20:
+                lines.append("Showing first 20; use the local buyer-decisions report for all.")
+            text = "\n\n".join(lines)
+            for start in range(0, len(text), 4000):
+                self._reply(chat_id, text[start : start + 4000])
+        except LookupError, ValueError:
+            self._reply(chat_id, "Use /shortlist, /shared, or /decisions <listing-id>.")
+
     def _refresh_controls(self, callback: dict[str, object], snapshot) -> None:
         chat_id = _nested_int(callback, "message", "chat", "id")
         message_id = _nested_int(callback, "message", "message_id")
@@ -179,7 +258,12 @@ class TelegramControlService:
             self._api.edit_message_reply_markup(
                 chat_id=chat_id,
                 message_id=message_id,
-                reply_markup=build_followup_keyboard(snapshot.listing_id, snapshot.status),
+                reply_markup=build_followup_keyboard(
+                    snapshot.listing_id,
+                    snapshot.status,
+                    decisions=self._decisions.get(snapshot.listing_id),
+                    labels=self._buyer_labels,
+                ),
             )
         except Exception as error:  # A stale/deleted Telegram message must not undo the DB state.
             LOGGER.warning("Telegram control refresh failed (%s).", _safe_error(error))
@@ -269,7 +353,7 @@ def _nested_int(value: dict[str, object], *path: str) -> int | None:
         if not isinstance(current, dict):
             return None
         current = current.get(part)
-    return current if isinstance(current, int) else None
+    return current if type(current) is int else None
 
 
 def _safe_error(error: Exception) -> str:

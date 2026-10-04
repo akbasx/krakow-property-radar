@@ -3,10 +3,13 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -162,7 +165,7 @@ class PropertyClusterMember(Base):
 
 
 class BuyerPropertyFollowup(Base):
-    """Buyer-owned progress for one listing or confirmed physical-property cluster."""
+    """Shared progress for one listing or confirmed physical-property cluster."""
 
     __tablename__ = "buyer_property_followups"
     __table_args__ = (
@@ -199,6 +202,39 @@ class BuyerPropertyNote(Base):
     )
     note: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BuyerDecisionRecord(Base):
+    """One personal choice per stable property follow-up and Telegram buyer."""
+
+    __tablename__ = "buyer_decisions"
+    __table_args__ = (
+        UniqueConstraint("followup_id", "telegram_user_id", name="uq_buyer_decision_identity"),
+        CheckConstraint("telegram_user_id > 0", name="ck_buyer_decision_user"),
+        CheckConstraint(
+            "decision IN ('INTERESTED', 'REJECTED', 'NEEDS_INFO')",
+            name="ck_buyer_decision_value",
+        ),
+        Index("ix_buyer_decision_user_choice", "telegram_user_id", "decision", "followup_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    followup_id: Mapped[int] = mapped_column(
+        ForeignKey("buyer_property_followups.id", ondelete="CASCADE"), nullable=False
+    )
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    decision: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SharedBuyerMigration(Base):
+    """Atomic receipt preventing legacy choices being assigned twice or reassigned."""
+
+    __tablename__ = "shared_buyer_migration"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    primary_buyer_id: Mapped[int | None] = mapped_column(BigInteger)
+    migrated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class ManualListingEnrichment(Base):

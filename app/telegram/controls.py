@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from app.recommendations.decisions import BuyerDecisionService, DecisionSnapshot, format_decisions
 from app.recommendations.followup import FollowupStatus, allowed_followup_transitions
 
 _CALLBACK_PREFIX = "fu"
@@ -24,13 +25,29 @@ def followup_reply_markup(repository, listing_id: int) -> dict[str, object]:
     """
 
     from app.recommendations.followup import BuyerFollowupService
+    from app.telegram.settings import BuyerSettings
 
     snapshot = BuyerFollowupService(repository.session_factory).get(listing_id)
-    return build_followup_keyboard(snapshot.listing_id, snapshot.status)
+    buyers = BuyerSettings.from_environment()
+    decisions = None
+    if buyers.allowed_user_ids:
+        service = BuyerDecisionService(repository.session_factory, buyers.allowed_user_ids)
+        service.require_ready()
+        decisions = service.get(listing_id)
+    return build_followup_keyboard(
+        snapshot.listing_id,
+        snapshot.status,
+        decisions=decisions,
+        labels=dict(buyers.display_labels),
+    )
 
 
 def build_followup_keyboard(
-    listing_id: int, status: FollowupStatus = FollowupStatus.NEW
+    listing_id: int,
+    status: FollowupStatus = FollowupStatus.NEW,
+    *,
+    decisions: DecisionSnapshot | None = None,
+    labels: Mapping[int, str] | None = None,
 ) -> dict[str, object]:
     """Return compact controls that resolve physical candidates server-side.
 
@@ -43,7 +60,18 @@ def build_followup_keyboard(
     rows: list[list[dict[str, str]]] = [
         [{"text": status_text, "callback_data": _callback_data(listing_id, "STATUS")}]
     ]
+    if decisions is not None:
+        rows.extend(
+            [{"text": line, "callback_data": _callback_data(listing_id, "STATUS")}]
+            for line in format_decisions(decisions, labels).splitlines()
+        )
     transitions = allowed_followup_transitions(status)
+    # Personal choices stay available regardless of shared workflow or anyone's rejection.
+    transitions = transitions | {
+        FollowupStatus.NEEDS_INFO,
+        FollowupStatus.FAVORITE,
+        FollowupStatus.REJECTED,
+    }
     _append_row(
         rows,
         (

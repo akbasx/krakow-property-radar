@@ -12,12 +12,13 @@ from app.database.models import (
     BuyerPropertyNote,
     ListingRecord,
     PropertyClusterMember,
+    SharedBuyerMigration,
 )
 from app.deduplication import ListingSnapshot, select_representative
 
 
 class FollowupStatus(StrEnum):
-    """Manual buyer progress, deliberately separate from recommendation class."""
+    """Shared progress and pre-migration personal states, separate from recommendation class."""
 
     NEW = "NEW"
     NEEDS_INFO = "NEEDS_INFO"
@@ -135,6 +136,16 @@ class BuyerFollowupService:
 
         timestamp = ensure_utc(now or datetime.now(UTC))
         with self.session_factory.begin() as session:
+            if status in {
+                FollowupStatus.FAVORITE, FollowupStatus.REJECTED, FollowupStatus.NEEDS_INFO,
+            }:
+                if inspect(session.get_bind()).has_table("shared_buyer_migration") and (
+                    session.get(SharedBuyerMigration, 1) is not None
+                ):
+                    raise ValueError(
+                        "Personal choices require a buyer identity. Use buyer_decisions set "
+                        "or followup --user-id; shared workflow cannot be personally rejected."
+                    )
             target = _resolve_target(session, listing_id)
             record = _find_followup(session, target)
             current = FollowupStatus.NEW if record is None else FollowupStatus(record.status)

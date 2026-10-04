@@ -94,6 +94,11 @@ Safely score or refresh all existing persisted listings without Gmail access, li
 
 ### Buyer follow-up
 
+Shared buyer mode separates personal Interested/Reject/Need info choices from shared
+contact and viewing progress. See [configuration, migration and decision reports](docs/shared_buyer_mode.md).
+After the explicit migration, personal changes require a buyer identity; the legacy
+global personal commands shown below apply only to databases not yet migrated.
+
 Buyer recommendation class and manual follow-up are deliberately separate. The
 shortlist remains profile-ranked, while buyer-owned state records what happened after
 discovery: `NEW`, `NEEDS_INFO`, `CONTACTED`, `VIEWING_BOOKED`, `VIEWED`, `FAVORITE`,
@@ -581,18 +586,21 @@ inline controls for the existing buyer workflow: **Needs info**, **Contacted**,
 **Viewing**, **Favorite**, and **Reject**. The callback contains only a compact local
 listing ID and action (for example `fu:65:CONTACTED`); the server resolves confirmed
 duplicate clusters through the existing follow-up service. `POSSIBLE` duplicates remain
-independent. A status change refreshes the source message controls, while reopening a
-rejected property still requires the existing explicit `--force` CLI workflow.
+independent. Personal choices update only the acting authorized buyer. A refresh shows
+each active buyer's choice and shared interest alongside the shared operational status.
+Personal rejection does not hide another buyer's interest; either buyer can revise their choice.
 
 Inbound controls are handled by one separate local long-polling worker, not the
-10-minute Gmail runner. Configure the authorized private user ID only in ignored local
-settings:
+10-minute Gmail runner. Configure authorized IDs only in ignored local settings. The
+legacy single ID remains supported; multi-user setup uses:
 
 ```dotenv
-TELEGRAM_ALLOWED_USER_ID=<numeric-private-user-id>
+TELEGRAM_ALLOWED_USER_IDS=<first-user-id>,<second-user-id>
+TELEGRAM_PRIMARY_BUYER_ID=<original-buyer-id>
 ```
 
-Start the worker manually when production Telegram control is intended:
+Run the [explicit legacy migration](docs/shared_buyer_mode.md#deterministic-compatibility-and-migration)
+before starting controls. Start the worker manually when production Telegram control is intended:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.telegram.control_runner
@@ -604,7 +612,9 @@ Its safe diagnostic mode performs no Telegram API call and consumes no updates:
 .\.venv\Scripts\python.exe -m app.telegram.control_runner --dry-run
 ```
 
-Only the configured user ID can change local follow-up state. Unauthorized callbacks
+Only configured users can change local follow-up state or their own decisions. `/shortlist`
+shows the acting buyer's interested properties, `/shared` requires all active buyers to
+be interested, and `/decisions <listing-id>` shows everyone's choices. Unauthorized callbacks
 are acknowledged without revealing property data and do not write the database. The
 worker persists its last processed Telegram update ID in SQLite, making restart/retry
 safe. Do not run another `getUpdates` diagnostic or worker while this worker is active:
