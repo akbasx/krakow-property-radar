@@ -5,6 +5,10 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
+from app.gmail.parsers.nieruchomosci_online_urls import (
+    canonical_nieruchomosci_url,
+    nieruchomosci_identity,
+)
 from app.inventory.gratka_html import canonical_gratka_url, gratka_identity
 from app.inventory.morizon_html import canonical_morizon_url, morizon_identity
 
@@ -49,6 +53,13 @@ def print_parser_audit(parsed) -> bool:
                          for item in listings)
         print(f"EXPLICIT GRATKA IDS (unique): {gratka_ids}")
         print(f"PROMOTED GRATKA CARDS: {parsed.promoted_cards}")
+    if any(item.source == "nieruchomosci_online" for item in listings):
+        print("EXPLICIT NIERUCHOMOSCI ONLINE IDS (unique): " + str(sum(
+            item.source == "nieruchomosci_online" and item.source_listing_id.isdigit()
+            for item in listings
+        )))
+        print(f"PROMOTED NIERUCHOMOSCI ONLINE CARDS: {parsed.promoted_cards}")
+        print(f"ARCHIVED CARDS SKIPPED: {parsed.failure_reasons.get('archived_listing', 0)}")
     print(f"AMBIGUOUS/SKIPPED COUNT: {parsed.card_failures + parsed.files_failed}")
     for context in parsed.failure_contexts:
         print(f"SKIPPED: {context}")
@@ -60,7 +71,8 @@ def print_parser_audit(parsed) -> bool:
         print(f"EXISTING DB IDENTITIES: {matches}")
         print(f"NEW IDENTITIES: {len(listings) - matches}")
     db_type_conflicts = sum("TYPE CONFLICT" in message for message in mismatches)
-    snapshot_type_conflicts = parsed.failure_reasons.get("identity_type_conflict", 0)
+    snapshot_type_conflicts = (parsed.failure_reasons.get("identity_type_conflict", 0)
+                               + parsed.failure_reasons.get("property_type_conflict", 0))
     print(f"IDENTITY MISMATCHES: {len(mismatches) - db_type_conflicts}")
     print(f"CROSS-TYPE CONFLICTS: {db_type_conflicts + snapshot_type_conflicts}")
     for mismatch in mismatches[:20]:
@@ -97,11 +109,17 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
     existing.update(alias_targets)
     matches = sum((item.source, item.source_listing_id) in existing for item in listings)
     helpers = {"morizon": (canonical_morizon_url, morizon_identity),
-               "gratka": (canonical_gratka_url, gratka_identity)}
+               "gratka": (canonical_gratka_url, gratka_identity),
+               "nieruchomosci_online": (canonical_nieruchomosci_url, nieruchomosci_identity)}
     parsed_ids = {(item.source, item.source_listing_id) for item in listings}
     urls = {(item.source, item.url): item.source_listing_id for item in listings}
     if any(item.source == "gratka" for item in listings):
         print(f"EXISTING PRODUCTION GRATKA RECORDS: {sum(row[1] == 'gratka' for row in rows)}")
+    audit_nieruchomosci = any(item.source == "nieruchomosci_online" for item in listings)
+    if audit_nieruchomosci:
+        print("EXISTING PRODUCTION NIERUCHOMOSCI ONLINE RECORDS: " + str(sum(
+            row[1] == "nieruchomosci_online" for row in rows
+        )))
     parsed_types = {(item.source, item.source_listing_id): item.property_type.value
                     for item in listings}
     mismatches = []
@@ -114,6 +132,8 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
         evidenced_id = urls.get((source, url)) or (
             token if (source, token) in parsed_ids else None
         )
+        if audit_nieruchomosci and source == "nieruchomosci_online":
+            evidenced_id = evidenced_id or token
         local_type = parsed_types.get((source, identity))
         if local_type is None:
             local_type = next((parsed_types[key] for key, target in alias_targets.items()

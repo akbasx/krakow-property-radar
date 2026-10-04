@@ -169,12 +169,12 @@ alert. Each accepted card uses the same normalization, filter, score, persistenc
 deduplication, benchmark, and buyer-ranking pipeline as email inventory, but creates no
 Telegram outbox intent or translation request. Re-importing unchanged pages is safe.
 
-Otodom, OLX, Morizon, and Gratka apartment/house result snapshots have dedicated local parsers.
+Otodom, OLX, Morizon, Gratka, and Nieruchomości Online apartment/house result snapshots
+have dedicated local parsers.
 Morizon house support is verified on the manually saved one-page search snapshot. Morizon seeds
 preserve all existing facts and prices on matched records rather than replacing richer
 inventory with sparse cards. Only observation timestamps may advance.
-`nieruchomosci_online` and `domiporta` directories are reserved but unsupported until a saved sample
-contains all mandatory card facts reliably; the command reports them instead of guessing.
+`domiporta` remains unsupported until a saved sample contains all mandatory card facts reliably.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --path .\data\manual_inventory\otodom
@@ -182,6 +182,7 @@ contains all mandatory card facts reliably; the command reports them instead of 
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --preview
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source morizon --path .\data\manual_inventory\morizon --dry-run
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source gratka --path .\data\manual_inventory\gratka --dry-run
+.\.venv\Scripts\python.exe -m app.inventory.backfill --source nieruchomosci_online --path .\data\manual_inventory\nieruchomosci_online --dry-run
 .\.venv\Scripts\python.exe -m app.inventory.backfill_report
 .\.venv\Scripts\python.exe -m app.monitoring.shortlist --limit 20
 .\.venv\Scripts\python.exe -m app.monitoring.buyer_ranking --limit 30
@@ -213,6 +214,20 @@ without a provable offer token are skipped. No URL is guessed from a title or pr
 Matched inventory uses preserve-existing protection. Use `--dry-run` to inspect skips,
 numeric identities and type conflicts through SQLite `mode=ro` before any separately
 authorized import. Missing prices and explicit room/usable-area contradictions are skipped.
+
+Nieruchomości Online access/compliance: the adapter reads only user-saved local HTML.
+It makes no website requests and never follows redirects or decodes obfuscated links.
+The verified `#main-sub > section.tiles > #tilesWrapper` result region contains
+individual `div.tile.tile-tile[data-id]` cards. Promoted and investment-strip cards
+use the same fields; a concrete `nowe-mieszkanie/.../<id>.html` unit link is supported.
+Explicitly archival cards are counted and skipped even if core facts survive.
+Direct HTTPS property URLs on the portal's host or locality subdomains supply the
+same numeric identity as Gmail. Credentials, explicit ports, deceptive hosts,
+unrelated paths and opaque wrappers are rejected. Page headings and offer types must
+agree; marker/URL identity contradictions and core-field conflicts are reported.
+Nearby parking copy is not confirmation. Missing optional facts remain unknown,
+and matched records preserve existing facts and prices. `--dry-run` opens production
+SQLite only with `mode=ro`; importing requires separate authorization.
 
 JSON accepts either a list of flat objects, `{"listings": [...]}`, or rows shaped as
 `{"first_seen_at": "...", "last_seen_at": "...", "listing": {...}}`. CSV uses one

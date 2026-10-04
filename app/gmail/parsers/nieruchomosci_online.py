@@ -6,11 +6,15 @@ import re
 from bs4 import BeautifulSoup
 
 from app.gmail.models import NormalizedEmail
-from app.gmail.parsers.portal_alerts import canonical_url, listing_from_card, sender_is
-from app.models.property_listing import PropertyListing, PropertyType
+from app.gmail.parsers.nieruchomosci_online_urls import (
+    canonical_nieruchomosci_url,
+    nieruchomosci_identity,
+    nieruchomosci_property_type,
+)
+from app.gmail.parsers.portal_alerts import listing_from_card, sender_is
+from app.models.property_listing import PropertyListing
 
 NIERUCHOMOSCI_ONLINE_ALERT_ADDRESS = "support@nieruchomosci-online.pl"
-_LISTING_URL = re.compile(r"https://[^\s\"']+nieruchomosci-online\.pl/[^\s\"']*/(\d+)\.html[^\s\"']*", re.IGNORECASE)
 
 
 class NieruchomosciOnlineEmailParser:
@@ -25,29 +29,32 @@ class NieruchomosciOnlineEmailParser:
         listings = []
         seen: set[str] = set()
         for link in soup.find_all("a", href=True):
-            match = _LISTING_URL.search(link["href"])
-            if match is None or match.group(1) in seen:
+            url = canonical_nieruchomosci_url(link["href"])
+            if url is None:
+                continue
+            identity = nieruchomosci_identity(url)
+            if identity in seen:
                 continue
             card = _card_for_link(link)
             if card is None:
                 continue
-            url = canonical_url(link["href"])
-            property_type = PropertyType.APARTMENT if "/mieszkanie" in url else PropertyType.HOUSE if "/dom" in url else None
+            property_type = nieruchomosci_property_type(url)
             if property_type is None:
                 continue
             title = next(
                 (
                     candidate.get_text(" ", strip=True)
                     for candidate in card.find_all("a", href=True)
-                    if match.group(1) in candidate["href"]
+                    if (target := canonical_nieruchomosci_url(candidate["href"]))
+                    and nieruchomosci_identity(target) == identity
                     and candidate.get_text(" ", strip=True)
                 ),
                 "",
             )
             location = _location(card)
-            listing = listing_from_card(source="nieruchomosci_online", source_listing_id=match.group(1), url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email)
+            listing = listing_from_card(source="nieruchomosci_online", source_listing_id=identity, url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email)
             if listing is not None:
-                seen.add(match.group(1))
+                seen.add(identity)
                 listings.append(listing)
         return listings
 

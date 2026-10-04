@@ -13,10 +13,11 @@ from pathlib import Path
 from app.inventory.gratka_html import GratkaHtmlSnapshotParser
 from app.inventory.models import InventorySeed
 from app.inventory.morizon_html import MorizonHtmlSnapshotParser
+from app.inventory.nieruchomosci_online_html import NieruchomosciOnlineHtmlSnapshotParser
 from app.inventory.olx_html import OlxHtmlSnapshotParser
 from app.inventory.otodom_html import OtodomHtmlSnapshotParser
 
-SUPPORTED_SOURCES = ("otodom", "olx", "morizon", "gratka")
+SUPPORTED_SOURCES = ("otodom", "olx", "morizon", "gratka", "nieruchomosci_online")
 KNOWN_SOURCES = ("otodom", "nieruchomosci_online", "morizon", "olx", "domiporta", "gratka")
 HTML_SUFFIXES = {".htm", ".html"}
 
@@ -61,6 +62,7 @@ def parse_manual_backfill(
         "olx": OlxHtmlSnapshotParser(),
         "morizon": MorizonHtmlSnapshotParser(),
         "gratka": GratkaHtmlSnapshotParser(),
+        "nieruchomosci_online": NieruchomosciOnlineHtmlSnapshotParser(),
     }[source]
     timestamp = observed_at or datetime.now(UTC)
     cards_found = duplicates = within_file_duplicates = across_file_duplicates = 0
