@@ -83,7 +83,7 @@ def test_repeated_no_id_url_across_files_deduplicates_despite_title_or_tracking_
     assert (parsed.cards_found, len(parsed.seeds), parsed.duplicates) == (2, 1, 1)
 
 
-def test_bad_file_isolated_and_unsupported_source_is_reported(tmp_path: Path) -> None:
+def test_bad_file_isolated_and_empty_domiporta_source_is_supported(tmp_path: Path) -> None:
     directory = tmp_path / "otodom"
     directory.mkdir()
     (directory / "valid.html").write_text(page(card()), encoding="utf-8")
@@ -93,7 +93,8 @@ def test_bad_file_isolated_and_unsupported_source_is_reported(tmp_path: Path) ->
     unsupported = parse_manual_backfill("domiporta", tmp_path / "domiporta")
 
     assert (parsed.files_processed, parsed.files_failed, len(parsed.seeds)) == (2, 1, 1)
-    assert unsupported.unsupported_sources == ("domiporta",)
+    assert unsupported.unsupported_sources == ()
+    assert unsupported.files_processed == 0
 
 
 def test_all_only_reads_known_local_source_directories(tmp_path: Path) -> None:
@@ -105,7 +106,7 @@ def test_all_only_reads_known_local_source_directories(tmp_path: Path) -> None:
     parsed = parse_all_manual_backfill(root, observed_at=OBSERVED_AT)
 
     assert len(parsed.seeds) == 1
-    assert parsed.unsupported_sources == ("domiporta",)
+    assert parsed.unsupported_sources == ()
 
 
 def test_coverage_report_and_buyer_ranking_use_seeded_inventory(tmp_path: Path) -> None:

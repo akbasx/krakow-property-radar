@@ -33,7 +33,13 @@ def main(argv=None) -> int:
         "--dry-run", action="store_true",
         help="Detailed parser audit and read-only existing-identity comparison; never import",
     )
+    parser.add_argument(
+        "--skip-db-comparison", action="store_true",
+        help="With --dry-run, audit only local HTML without opening any database",
+    )
     args = parser.parse_args(argv)
+    if args.skip_db_comparison and not args.dry_run:
+        parser.error("--skip-db-comparison requires --dry-run")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
@@ -46,8 +52,13 @@ def main(argv=None) -> int:
         if args.dry_run:
             from app.inventory.backfill_audit import print_parser_audit
 
-            return 2 if print_parser_audit(parsed) else 0
+            conflicts = print_parser_audit(parsed, compare_existing=not args.skip_db_comparison)
+            return 2 if conflicts else 0
         return 0
+    if parsed.failure_reasons.get("identity_type_conflict", 0):
+        print("Identity/type conflict in saved files: no import performed; "
+              "review conflicting offers.")
+        return 2
     try:
         with delivery_lock():
             engine = create_database_engine()

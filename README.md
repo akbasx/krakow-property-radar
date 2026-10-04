@@ -174,7 +174,11 @@ have dedicated local parsers.
 Morizon house support is verified on the manually saved one-page search snapshot. Morizon seeds
 preserve all existing facts and prices on matched records rather than replacing richer
 inventory with sparse cards. Only observation timestamps may advance.
-`domiporta` remains unsupported until a saved sample contains all mandatory card facts reliably.
+`domiporta` supports mixed manually saved apartment and house result pages. See
+[Domiporta local HTML audit](docs/domiporta-local-html.md) for URL identity,
+field validation, access scope, and the missing house page in the inspected set.
+For an isolated audit that never opens a database, use
+`python -m app.inventory.backfill --source domiporta --path data/manual_inventory/domiporta --dry-run --skip-db-comparison`.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source otodom --path .\data\manual_inventory\otodom
