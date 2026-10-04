@@ -9,13 +9,14 @@ from app.gmail.parsers.nieruchomosci_online_urls import (
     canonical_nieruchomosci_url,
     nieruchomosci_identity,
 )
+from app.inventory.domiporta_html import canonical_domiporta_url, domiporta_identity
 from app.inventory.gratka_html import canonical_gratka_url, gratka_identity
 from app.inventory.morizon_html import canonical_morizon_url, morizon_identity
 
 DATABASE_PATH = Path("data/property_radar.db")
 
 
-def print_parser_audit(parsed) -> bool:
+def print_parser_audit(parsed, *, compare_existing: bool = True) -> bool:
     """Print parser facts, not eligibility promises. Return whether identity mismatches exist."""
 
     listings = [seed.listing for seed in parsed.seeds]
@@ -60,10 +61,21 @@ def print_parser_audit(parsed) -> bool:
         )))
         print(f"PROMOTED NIERUCHOMOSCI ONLINE CARDS: {parsed.promoted_cards}")
         print(f"ARCHIVED CARDS SKIPPED: {parsed.failure_reasons.get('archived_listing', 0)}")
+    if any(item.source == "domiporta" for item in listings):
+        print("EXPLICIT DOMIPORTA IDS (unique): " + str(sum(
+            item.source == "domiporta" for item in listings
+        )))
+        print("  DPRP UNIT IDS (unique): " + str(sum(
+            item.source == "domiporta" and item.source_listing_id.startswith("dprp-")
+            for item in listings
+        )))
+        print(f"PROMOTED DOMIPORTA CARDS: {parsed.promoted_cards}")
     print(f"AMBIGUOUS/SKIPPED COUNT: {parsed.card_failures + parsed.files_failed}")
     for context in parsed.failure_contexts:
         print(f"SKIPPED: {context}")
-    matches, mismatches = _compare_existing(listings)
+    matches, mismatches = _compare_existing(listings) if compare_existing else (None, [])
+    if not compare_existing:
+        print("DB COMPARISON: explicitly skipped; no database opened")
     if matches is None:
         print("EXISTING DB IDENTITIES: unavailable (no readable local inventory DB)")
         print("NEW IDENTITIES: unknown until DB identity comparison succeeds")
@@ -110,7 +122,8 @@ def _compare_existing(listings) -> tuple[int | None, list[str]]:
     matches = sum((item.source, item.source_listing_id) in existing for item in listings)
     helpers = {"morizon": (canonical_morizon_url, morizon_identity),
                "gratka": (canonical_gratka_url, gratka_identity),
-               "nieruchomosci_online": (canonical_nieruchomosci_url, nieruchomosci_identity)}
+               "nieruchomosci_online": (canonical_nieruchomosci_url, nieruchomosci_identity),
+               "domiporta": (canonical_domiporta_url, domiporta_identity)}
     parsed_ids = {(item.source, item.source_listing_id) for item in listings}
     urls = {(item.source, item.url): item.source_listing_id for item in listings}
     if any(item.source == "gratka" for item in listings):
