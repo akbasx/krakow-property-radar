@@ -176,7 +176,7 @@ preserve all existing facts and prices on matched records rather than replacing 
 inventory with sparse cards. Only observation timestamps may advance.
 `domiporta` supports mixed manually saved apartment and house result pages. See
 [Domiporta local HTML audit](docs/domiporta-local-html.md) for URL identity,
-field validation, access scope, and the missing house page in the inspected set.
+field validation, access scope, and the complete 17-file snapshot audit.
 For an isolated audit that never opens a database, use
 `python -m app.inventory.backfill --source domiporta --path data/manual_inventory/domiporta --dry-run --skip-db-comparison`.
 

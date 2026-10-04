@@ -12,14 +12,18 @@ establish permission for a future network adapter. No network adapter is added.
 ## Snapshot evidence and existing support
 
 The available set is `apartments_p1.html` through `apartments_p11.html`, and
-`houses_p2.html` through `houses_p6.html`: 16 files. `houses_p1.html` is absent
-from the user-supplied source directory. The expected 17-page set is incomplete.
+`houses_p1.html` through `houses_p6.html`: exactly 17 readable HTML files,
+covering all 11 apartment and 6 house pages. There are no read failures,
+duplicate filenames, extra HTML files or missing sequence numbers. The newly
+supplied `houses_p1.html` was copied locally and its SHA-256 matches the original.
 
-Existing support consists of the canonical `domiporta` source in backfill's known
-sources and the `Domiporta` presentation label. There is no Domiporta Gmail
-parser, URL identity helper, or monitoring adapter. Email/monitoring identity
-compatibility therefore remains unverified; any future adapter should reuse the
-validated numeric offer ID and must review compatibility before production use.
+Before the initial HTML implementation, support consisted only of the canonical
+`domiporta` source in backfill's known sources and the `Domiporta` presentation
+label. The local HTML adapter now supplies URL/identity helpers for ordinary
+numeric offers and namespaced DPRP units. There is still no Domiporta Gmail
+parser or monitoring adapter. Email/monitoring identity compatibility therefore
+remains unverified; future adapters should reuse these helpers and must review
+compatibility before production use.
 
 Each saved page has one `h1.summary__title` and one
 `.listing__container > .js-listing.ext-list` results wrapper. Exactly one
@@ -72,7 +76,14 @@ is calculated by the existing inventory service without executing delivery.
 
 ## Real snapshot audit (2026-10-04)
 
-All 16 readable files were inspected before selectors were implemented. Apartments and houses use the same card layout, with optional promotion and house plot-area elements. All required facts survived saving except the room field on seven cards. No wrapped URLs were observed. Navigation, pagination, sidebar, recommendations and editorial/statistics content are outside the result-card boundary; regression tests inject extra property-like content there and confirm it cannot affect the parsed offers.
+The original 16 files were inspected before selectors were implemented. The
+newly supplied `houses_p1.html` was inspected independently before the complete
+17-file audit. Apartments and houses use the same card layout, with optional
+promotion and house plot-area elements. All required facts survived saving
+except the room field on ten cards. No wrapped URLs were observed. Navigation,
+pagination, sidebar, recommendations and editorial/statistics content are
+outside the result-card boundary; existing regression tests confirm that extra
+property-like content there cannot affect the parsed offers.
 
 | Exact snapshot | Raw | Valid / unique | Invalid | Promoted |
 |---|---:|---:|---:|---:|
@@ -87,45 +98,108 @@ All 16 readable files were inspected before selectors were implemented. Apartmen
 | `apartments_p9.html` | 36 | 36 | 0 | 4 |
 | `apartments_p10.html` | 36 | 36 | 0 | 4 |
 | `apartments_p11.html` | 8 | 7 | 1 | 1 |
+| `houses_p1.html` | 36 | 30 | 6 | 2 |
 | `houses_p2.html` | 36 | 27 | 9 | 1 |
 | `houses_p3.html` | 36 | 29 | 7 | 2 |
 | `houses_p4.html` | 36 | 31 | 5 | 1 |
 | `houses_p5.html` | 36 | 32 | 4 | 1 |
 | `houses_p6.html` | 27 | 25 | 2 | 0 |
 
-`houses_p1.html` was not supplied; it was neither inspected nor imported. No complete-house-search coverage claim is made.
+The table covers the full supplied 17-file sequence. This validates saved-file
+coverage, not current website availability or production inventory coverage.
 
 | Metric | Apartments | Houses |
 |---|---:|---:|
-| Files | 11 | 5 |
-| Raw cards | 368 | 171 |
-| Valid cards | 344 | 144 |
-| Unique identities | 344 | 144 |
-| Invalid/skipped | 24 | 27 |
-| Promoted cards | 31 | 5 |
+| Files | 11 | 6 |
+| Raw cards | 368 | 207 |
+| Valid cards before deduplication | 344 | 174 |
+| Retained unique identities | 344 | 173 |
+| Invalid/skipped | 24 | 33 |
+| Promoted cards | 31 | 7 |
 | Within-file duplicates | 0 | 0 |
-| Across-file duplicates | 0 | 0 |
-| Explicit IDs in raw cards | 368 | 171 |
-| Explicit IDs retained | 344 | 144 |
+| Across-file duplicates | 0 | 1 |
+| Explicit IDs in raw cards (all conventions) | 368 | 207 |
+| Explicit IDs retained (all conventions) | 344 | 173 |
+| Ordinary numeric IDs in raw cards | 305 | 207 |
+| Ordinary numeric IDs retained (unique) | 281 | 173 |
+| DPRP unit IDs in raw cards | 63 | 0 |
 | DPRP unit IDs retained | 63 | 0 |
 | Fallback identities | 0 | 0 |
 | Missing price | 0 | 0 |
 | Missing area | 0 | 0 |
-| Missing rooms | 2 | 5 |
+| Missing rooms | 2 | 8 |
 | Missing location | 0 | 0 |
 | Missing usable url | 0 | 0 |
 | Retained min/max price (PLN) | 360000 / 900000 | 195000 / 900000 |
-| Retained min/max area (m2) | 60.0 / 121.0 | 61.0 / 316.0 |
+| Retained min/max area (m2) | 60.0 / 121.0 | 60.0 / 750.0 |
 
-Combined: **16 files, 539 raw cards, 488 valid unique offers, 344 apartments, 144 houses, 51 invalid, 0 duplicates, 488 retained explicit IDs (425 ordinary + 63 DPRP), 0 fallback IDs, 0 identity/type conflicts, 36 promoted cards**. The 539 raw URL identities are also distinct. Real-data duplication was not observed; deterministic regression cases verify promoted, within-file and cross-file repeats and changed prices.
+Combined: **17 files, 575 raw cards, 518 valid cards before deduplication,
+517 retained unique offers, 344 apartments, 173 houses, 57 invalid, 1 across-file
+duplicate, 0 within-file duplicates, 517 retained explicit IDs (454 ordinary
+numeric + 63 DPRP), 0 fallback IDs, 0 identity/type conflicts, 38 promoted cards**.
+All 575 raw cards have usable explicit URL identities: 512 ordinary numeric
+references and 63 DPRP references, representing 574 distinct identities
+(511 ordinary numeric + 63 DPRP). There are no apartment/house identity collisions.
+Existing deterministic regressions also verify promoted repeats and identity
+stability after price, query and fragment changes.
+
+## Findings from houses_p1 and comparison with the incomplete audit
+
+`houses_p1.html` has 36 cards, 30 valid cards, 6 skips and 2 promoted cards.
+Its heading, results wrapper, direct `li.grid-item > article.sneakpeak` boundary,
+desktop/mobile fields, house plot-area field and promotion badge match pages
+2–6. All 36 URLs use the existing `/nieruchomosci/sprzedam-dom-.../<numeric-id>`
+convention and agree with numeric card markers. No new layout, URL convention,
+wrapped links, fallback identity or unsupported card behavior was found.
+Editorial/statistics headings remain below the grid and outside parsing.
+The page title says approximately 206 offers, while earlier house snapshots
+say approximately 207. These separately saved pages are not asserted to be one
+simultaneous live search capture; stable-ID deduplication handles their overlap.
+
+The six skips are three missing room fields and three area contradictions;
+these are already covered by existing validation. The complete-set follow-up
+therefore makes no parser, fixture or test changes and does not weaken validation.
+
+Offer `156819059` appears on both `houses_p1.html` (card 36) and `houses_p2.html`
+(card 1). Both copies have matching normalized facts, including price, area,
+rooms, type and canonical URL. They retain one identity. The 30 valid cards in
+page 1 therefore add **29** unique houses.
+
+| Metric | Previous incomplete set | Complete set | Difference |
+|---|---:|---:|---:|
+| Apartment pages | 11 | 11 | 0 |
+| House pages | 5 | 6 | +1 |
+| Total files | 16 | 17 | +1 |
+| Raw cards | 539 | 575 | +36 |
+| Valid cards before deduplication | 488 | 518 | +30 |
+| Retained unique offers | 488 | 517 | +29 |
+| Retained apartments | 344 | 344 | 0 |
+| Retained houses | 144 | 173 | +29 |
+| Skipped cards | 51 | 57 | +6 |
+| Promoted cards | 36 | 38 | +2 |
+| Within-file duplicates | 0 | 0 | 0 |
+| Across-file duplicates | 0 | 1 | +1 |
+| Ordinary numeric retained identities | 425 | 454 | +29 |
+| DPRP retained identities | 63 | 63 | 0 |
+| Identity/type conflicts | 0 | 0 | 0 |
+
+All apartment metrics and both price ranges are unchanged. The house area range
+expands from 61–316 m2 to 60–750 m2 because page 1 contains valid offers at both
+new extremes: `156823894` (Regulice, 60 m2, 315000 PLN, 2 rooms) and `156929109`
+(a former dairy listed as a house in Sławice Szlacheckie, 750 m2, 830000 PLN,
+10 rooms). URL, page and visible type evidence agree; the parser does not
+infer the property type from either title. Missing rooms increase from 7 to 10
+combined, usable-area contradictions from 35 to 38, and room contradictions
+remain 9. Other missing
+core fields remain zero. These changes fully account for the six extra skips.
 
 Skip reasons:
 
 | Reason | Apartments | Houses |
 |---|---:|---:|---:|
 | `conflicting_rooms` | 8 | 1 |
-| `conflicting_usable_area` | 14 | 21 |
-| `missing_rooms` | 2 | 5 |
+| `conflicting_usable_area` | 14 | 24 |
+| `missing_rooms` | 2 | 8 |
 
 Representative retained offers:
 
@@ -133,13 +207,20 @@ Representative retained offers:
 |---|---|---:|---:|---:|
 | apartments / `156943285` | Kraków, Dębniki, Sidzina, Leona Petrażyckiego | 849000 | 70.83 | 4 |
 | apartments / `156942096` | Skawina | 650000 | 68.23 | 3 |
-| houses / `156819059` | Kłaj | 829000 | 94.14 | 4 |
-| houses / `156819056` | Targowisko | 839000 | 102.33 | 5 |
+| houses / `156937164` | Targowisko | 839000 | 113.95 | 5 |
+| houses / `156936946` | Krzyszkowice | 750000 | 173.29 | 5 |
+| houses / `156819059` (cross-page repeat) | Kłaj | 829000 | 94.14 | 4 |
 
 Representative skipped cards with exact reasons:
 
 - `apartments_p1.html`, card 27, `156929040`: `conflicting_rooms`; structured fields say 4, title and snippet say 2.
 - `apartments_p1.html`, card 36, `156923090`: `conflicting_usable_area`; card says 135 m2, title says 90 m2.
+- `houses_p1.html`, card 1, `156944528`: `missing_rooms`; both mobile and desktop room fields are absent.
+- `houses_p1.html`, card 6, `156936302`: `missing_rooms`; no structured room field survives.
+- `houses_p1.html`, card 13, `156924479`: `conflicting_usable_area`; card says 244.80 m2, title says 244 m2, exceeding the existing 0.5 m2 whole-metre title tolerance.
+- `houses_p1.html`, card 24, `156875352`: `conflicting_usable_area`; card says 60.30 m2, title says 90 m2.
+- `houses_p1.html`, card 26, `156834356`: `missing_rooms`; no structured room field survives.
+- `houses_p1.html`, card 29, `156824372`: `conflicting_usable_area`; card/title say 145.70 m2, snippet explicitly says usable area 132.32 m2.
 - `houses_p2.html`, card 3, `156816347`: `conflicting_usable_area`; card says 155 m2, snippet explicitly says usable area 119 m2.
 - `houses_p2.html`, card 26, `156759837`: `missing_rooms`; no structured room field survives, despite a 5-room headline. The parser does not substitute a headline guess.
 
@@ -153,7 +234,14 @@ Run with this worktree Python and `PYTHON_DOTENV_DISABLED=1`:
 .\.venv\Scripts\python.exe -m app.inventory.backfill --source domiporta --path .\data\manual_inventory\domiporta --dry-run --skip-db-comparison
 ```
 
-Exit 0; all 16 files readable; totals match the table above. The parser-only option opened no database. The ordinary `--dry-run` path is separately regression-tested against an explicit temporary test DB with unchanged file hash. This worktree has no `data/property_radar.db`. Existing production identities and production-new counts were not checked.
+Exit 0; all 17 files readable; 575 raw cards, 518 valid cards before
+deduplication, 517 retained unique offers and 57 skips. Totals match the tables
+above. The parser-only option opened no database. The ordinary `--dry-run` path
+is separately regression-tested against an explicit temporary test DB with
+unchanged file hash. This worktree has no `data/property_radar.db`. Existing
+production identities and production-new counts were not checked. The real
+snapshot audit reports zero URL/card identity mismatches and zero type conflicts;
+production DB identity compatibility remains unverified.
 
 The exact requested command without `--skip-db-comparison` was also run after
 verifying that the development worktree's default DB file did not exist. It
@@ -173,9 +261,9 @@ Only authorized HTML snapshots were copied from the primary worktree. No product
 - Full `python -m pytest -q`: **971 passed**.
 - `python -m ruff check .`: **all checks passed**.
 - `git diff --check`: passed.
-- Isolated parser-only real-snapshot dry-run: exit 0, 488 unique offers.
+- Exact requested and parser-only full-set dry-runs: exit 0, 517 unique offers.
 
-## Changed files
+## Initial implementation files
 
 - `app/inventory/domiporta_html.py`: independent local adapter and URL/identity helpers.
 - `app/inventory/backfill.py`: source registration.
@@ -188,6 +276,12 @@ Only authorized HTML snapshots were copied from the primary worktree. No product
 - `README.md`: usage and audit link.
 - `docs/domiporta-local-html.md`: access note, architecture and exact real-snapshot audit.
 
+The complete-set follow-up changes only this audit document and the README's
+outdated missing-page reference. Parser code, tests and sanitized fixtures remain
+unchanged. The copied real page and regenerated local audit JSON remain gitignored.
+
 Implementation is ready for merge review and a separately authorized future
-production backfill. Production identity comparison and the missing house page
-remain outside this isolated validation. No production import was performed.
+production backfill. All 17 supplied snapshots are now covered. Production
+identity comparison and email/monitoring integration remain outside this
+isolated validation; the monitoring/email parser gap is unchanged. No production
+import was performed.
