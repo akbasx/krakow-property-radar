@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 
 from app.analytics import ListingMarketContext
@@ -136,12 +137,7 @@ class RecommendationService:
             # Representatives were chosen from raw source facts, exactly as
             # enrichment target resolution does. Overlay only their own manual
             # facts; market observations continue to use unmodified source facts.
-            manual_by_id = {}
-            if inspect(session.get_bind()).has_table("manual_listing_enrichments"):
-                manual_by_id = {
-                    manual.listing_id: manual
-                    for manual in session.scalars(select(ManualListingEnrichment))
-                }
+            manual_by_id = _manual_facts_by_id(session)
             previous_by_id = {} if buyer_report else None
             for record in records:
                 if record.id not in representative_ids:
@@ -149,37 +145,18 @@ class RecommendationService:
                 last_seen = ensure_utc(record.last_seen_at)
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
-                listing = apply_manual_facts(
-                    record_to_listing(record), manual_by_id.get(record.id)
+                candidate = self._assess_record(
+                    record, market_context_service, manual=manual_by_id.get(record.id),
+                    property_type=property_type
                 )
-                if property_type is not None and listing.property_type is not property_type:
+                if candidate is None:
                     continue
-                filtered = self.filter.evaluate(listing)
-                if filtered.decision is FilterDecision.REJECT:
-                    continue
-                opportunity = self.scorer.score(listing, filtered)
-                market_context = market_context_service.evaluate(
-                    listing, listing_id=record.id
-                )
-                assessment = self.buyer_assessor.assess(
-                    listing, filtered, opportunity, market_context
-                )
-                category = self._category(opportunity.score, min_score)
+                listing = candidate.listing
+                category = self._category(candidate.opportunity.score, min_score)
                 ranked.append(
-                    Candidate(
-                        listing,
-                        opportunity,
-                        filtered.decision,
-                        last_seen,
-                        record.translated_title_tr
-                        if record.translation_source_title == listing.title
-                        and record.translation_normalization_version
-                        == TRANSLATION_NORMALIZATION_VERSION
-                        else None,
-                        category or RecommendationCategory.BEST_AVAILABLE,
-                        database_id=record.id,
-                        market_context=market_context,
-                        buyer_assessment=assessment,
+                    replace(
+                        candidate,
+                        category=category or RecommendationCategory.BEST_AVAILABLE,
                         confirmed_cluster_size=cluster_sizes.get(record.id, 1),
                     )
                 )
@@ -235,6 +212,83 @@ class RecommendationService:
 
         return self.candidates(buyer_report=True, **kwargs)
 
+    def launch_inventory_candidates(self, *, now, excluded):
+        """Assess every source row for an offline launch, without history/age gates.
+
+        Scoring and market semantics remain owned by the existing services. This
+        deliberately does not select representatives or suppress possible pairs.
+        Invalid facts are reported, never repaired or persisted.
+        """
+        from app.analytics import BenchmarkSettings
+        from app.monitoring.market_benchmark import build_market_context_service
+
+        market = build_market_context_service(
+            self.repository, BenchmarkSettings(), now=now, skip_invalid=True
+        )
+        candidates = []
+        with self.repository.session_factory() as session:
+            records = session.scalars(select(ListingRecord).order_by(ListingRecord.id)).all()
+            manual_by_id = _manual_facts_by_id(session)
+            targets = {}
+            invalid = {}
+            if inspect(session.get_bind()).has_table("manual_listing_enrichments"):
+                # Launch assesses all rows, including nonrepresentatives. Resolve
+                # their canonical manual-fact owner once from raw cluster facts,
+                # just as effective_listing does, without per-row SQL.
+                _representative_listing_ids(session, records, targets=targets, invalid=invalid)
+            for record in records:
+                if record.id in invalid:
+                    excluded.append({"listing_id": record.id, "reason": invalid[record.id]})
+                    continue
+                try:
+                    candidate = self._assess_record(
+                        record, market, manual=manual_by_id.get(targets.get(record.id, record.id))
+                    )
+                except (ValidationError, ValueError, TypeError) as error:
+                    excluded.append({"listing_id": record.id, "reason": type(error).__name__})
+                    continue
+                if candidate is None:
+                    excluded.append({"listing_id": record.id, "reason": "hard_filter_reject"})
+                else:
+                    candidates.append(candidate)
+        return self.order_candidates(candidates)
+
+    def _assess_record(self, record, market, *, manual=None, property_type=None):
+        listing = apply_manual_facts(record_to_listing(record), manual)
+        if property_type is not None and listing.property_type is not property_type:
+            return None
+        filtered = self.filter.evaluate(listing)
+        if filtered.decision is FilterDecision.REJECT:
+            return None
+        opportunity = self.scorer.score(listing, filtered)
+        context = market.evaluate(listing, listing_id=record.id)
+        assessment = self.buyer_assessor.assess(listing, filtered, opportunity, context)
+        return Candidate(
+            listing, opportunity, filtered.decision, ensure_utc(record.last_seen_at),
+            translated_title_tr=(
+                record.translated_title_tr
+                if record.translation_source_title == listing.title
+                and record.translation_normalization_version == TRANSLATION_NORMALIZATION_VERSION
+                else None
+            ),
+            category=self._category(opportunity.score, DEFAULT_SHORTLIST_THRESHOLD)
+            or RecommendationCategory.BEST_AVAILABLE,
+            database_id=record.id,
+            market_context=context,
+            buyer_assessment=assessment,
+        )
+
+    def order_candidates(self, candidates):
+        """Stable final buyer order; launch adapters must not reproduce this key."""
+        return sorted(candidates, key=self._ranking_key)
+
+    @staticmethod
+    def buyer_priority(candidate):
+        """Score equivalence before presentation/recency/identity tie breakers."""
+        assessment = candidate.buyer_assessment
+        assert assessment is not None
+        return (-assessment.ranking_score, -assessment.personal_score)
+
     def _category(self, score, min_score):
         if score >= max(DEFAULT_SHORTLIST_THRESHOLD, min_score):
             return RecommendationCategory.ABSOLUTE
@@ -256,8 +310,7 @@ class RecommendationService:
         assessment = candidate.buyer_assessment
         assert assessment is not None
         return (
-            -assessment.ranking_score,
-            -assessment.personal_score,
+            *self.buyer_priority(candidate),
             candidate.decision is not FilterDecision.MATCH,
             not in_city,
             not preferred,
@@ -382,7 +435,16 @@ class RecommendationService:
         return sent
 
 
-def _representative_listing_ids(session, records):
+def _manual_facts_by_id(session):
+    if not inspect(session.get_bind()).has_table("manual_listing_enrichments"):
+        return {}
+    return {
+        manual.listing_id: manual
+        for manual in session.scalars(select(ManualListingEnrichment))
+    }
+
+
+def _representative_listing_ids(session, records, *, targets=None, invalid=None):
     if not inspect(session.get_bind()).has_table("property_cluster_members"):
         return {record.id for record in records}
     memberships = session.execute(
@@ -396,15 +458,26 @@ def _representative_listing_ids(session, records):
         if listing_id in by_id:
             by_cluster.setdefault(cluster_id, []).append(by_id[listing_id])
     for members in by_cluster.values():
-        snapshots = [
-            ListingSnapshot(
-                record.id,
-                record_to_listing(record),
-                ensure_utc(record.last_seen_at),
-            )
-            for record in members
-        ]
-        selected.add(select_representative(snapshots).database_id)
+        try:
+            snapshots = [
+                ListingSnapshot(
+                    record.id,
+                    record_to_listing(record),
+                    ensure_utc(record.last_seen_at),
+                )
+                for record in members
+            ]
+            representative_id = select_representative(snapshots).database_id
+        except (ValidationError, ValueError, TypeError) as error:
+            if invalid is None:
+                raise
+            # Canonical resolution was unassessable for every member before
+            # integration too. Report the defect; never invent a new owner.
+            invalid.update({record.id: type(error).__name__ for record in members})
+            continue
+        selected.add(representative_id)
+        if targets is not None:
+            targets.update({record.id: representative_id for record in members})
     return selected
 
 
