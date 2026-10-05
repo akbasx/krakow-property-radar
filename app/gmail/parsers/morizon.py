@@ -29,7 +29,9 @@ class MorizonEmailParser:
             if property_type is None:
                 continue
             title, location = _title_and_location(card)
-            listing = listing_from_card(source="morizon", source_listing_id=identity.group(1).casefold(), url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email)
+            street_fields = tuple(link.get_text(" ", strip=True)
+                                  for link in card.find_all("a", href=True))
+            listing = listing_from_card(source="morizon", source_listing_id=identity.group(1).casefold(), url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email, street_fields=street_fields)
             if listing is not None:
                 listings.append(listing)
         return listings

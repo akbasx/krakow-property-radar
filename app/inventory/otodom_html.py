@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup, Tag
 
 from app.inventory.models import InventorySeed
+from app.location_classification import canonical_city
 from app.models.property_listing import MarketType, PropertyListing, PropertyType
 from app.sources.otodom import build_otodom_fallback_identity, normalize_text
 
@@ -393,7 +394,8 @@ def _market_type_value(value: object) -> MarketType:
 
 
 def _city_and_district(location: str) -> tuple[str, str | None]:
-    components = [normalize_text(part) for part in location.split(",") if part.strip()]
+    components = [canonical_city(normalize_text(part))
+                  for part in location.split(",") if part.strip()]
     if not components:
         return "", None
     city_index = next(

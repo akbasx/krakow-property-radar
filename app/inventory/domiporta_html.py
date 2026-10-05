@@ -16,8 +16,10 @@ from bs4 import BeautifulSoup, Tag
 from app.gmail.parsers.portal_alerts import AREA_PATTERN, PRICE_PATTERN, parse_area, parse_price
 from app.inventory.models import InventorySeed
 from app.inventory.saved_card_facts import _parking, seed_from_saved_card
+from app.location_classification import canonical_city
 from app.models.property_listing import PropertyType
 from app.normalize import extract_alert_facts
+from app.normalize.location import corroborated_street
 
 _OFFER = re.compile(
     r"/nieruchomosci/sprzedam-(mieszkanie|kawalerke|dom)-"
@@ -242,6 +244,7 @@ def _parse_card(card, page_type, timestamp):
     normalized = BeautifulSoup("<div></div>", "html.parser")
     location = location_match[2]
     components = [part.strip() for part in location.split(",") if part.strip()]
+    components = [canonical_city(part) for part in components]
     if not components:
         return None, ("missing_location",), identity
     # Observed location ordering is city, district, neighbourhood, street. A
@@ -282,7 +285,7 @@ def _parse_card(card, page_type, timestamp):
     facts = extract_alert_facts(affirmative[0]) if affirmative else None
     if not parking_values and facts:
         parking = facts.parking
-    street = seed.listing.street
+    street = corroborated_street(description, location) or seed.listing.street
     if street:
         # Saved snippets can end midway through an address or concatenate the
         # next sentence. Do not persist truncated addresses or narrative as a street.

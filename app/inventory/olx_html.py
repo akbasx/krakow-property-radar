@@ -122,7 +122,7 @@ def _parse_card(
     href = str(link.get("href", ""))
     title = normalize_text(link.get_text(" ", strip=True))
     text = normalize_text(card.get_text(" ", strip=True))
-    price = _parse_price(text)
+    price = _card_sale_price(card, link)
     area = _parse_area(text)
     rooms = _structured_rooms(card) or _rendered_rooms(card, link) or _title_rooms(title)
     location = _location(card)
@@ -214,6 +214,30 @@ def _parse_price(text: str) -> int | None:
     except InvalidOperation:
         return None
     return int(price) if price > 0 else None
+
+
+def _card_sale_price(card: Tag, title_link: Tag) -> int | None:
+    """Read the price field, never currency embedded in a title or parameter.
+
+    Older saved cards have unmarked paragraphs. Accept those only when their
+    entire field is a price (optionally negotiable), with one unambiguous value.
+    An explicit but invalid price field must not fall back to marketing amounts.
+    """
+
+    nodes = card.select('[data-testid="ad-price"], [data-cy="ad-price"]')
+    if not nodes:
+        nodes = [node for node in card.find_all(["p", "span"])
+                 if node is not title_link and title_link not in node.parents
+                 and not node.find_all(["p", "span"])]
+    values = set()
+    for node in nodes:
+        text = normalize_text(node.get_text(" ", strip=True))
+        text = re.sub(r"\s+do negocjacji$", "", text, flags=re.I)
+        if PRICE_PATTERN.fullmatch(text) and (value := _parse_price(text)) is not None:
+            values.add(value)
+        elif node.get("data-testid") == "ad-price" or node.get("data-cy") == "ad-price":
+            return None
+    return next(iter(values)) if len(values) == 1 else None
 
 
 def _parse_area(text: str) -> Decimal | None:

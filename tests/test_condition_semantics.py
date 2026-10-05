@@ -68,12 +68,11 @@ def test_authorized_email_fixture_does_not_promote_developer_finish_to_new():
 
 
 @pytest.mark.parametrize("condition", [None, PropertyCondition.UNKNOWN, PropertyCondition.NEW])
-def test_explicit_developer_standard_precedence_is_not_changed(condition):
+def test_explicit_developer_standard_corrects_legacy_new(condition):
     result = effective_property_condition(
         explicit=condition, title="Mieszkanie w stanie deweloperskim",
     )
-    assert result is (PropertyCondition.NEW if condition is PropertyCondition.NEW
-                      else PropertyCondition.DEVELOPER_STANDARD)
+    assert result is PropertyCondition.DEVELOPER_STANDARD
 
 
 @pytest.mark.parametrize("condition, label", [

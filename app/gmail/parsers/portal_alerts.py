@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup, Tag
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
 from app.normalize import classify_property_condition, extract_alert_facts
+from app.normalize.location import street_from_field
 
 SPACE_PATTERN = re.compile(r"[\s\u00a0\u202f]+")
 PRICE_PATTERN = re.compile(
@@ -26,7 +27,6 @@ FLOOR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 YEAR_PATTERN = re.compile(r"rok\s+budowy\s*:\s*(\d{4})", re.IGNORECASE)
-STREET_PATTERN = re.compile(r"\b(?:ul\.|ulica)\s+[^|,\d]+", re.IGNORECASE)
 
 
 def sender_is(email: NormalizedEmail, address: str) -> bool:
@@ -141,6 +141,7 @@ def listing_from_card(
     location: str,
     card_text: str,
     email: NormalizedEmail,
+    street_fields: tuple[str, ...] = (),
 ) -> PropertyListing | None:
     """Build only complete shared-model listings; never fabricate missing facts."""
 
@@ -160,7 +161,11 @@ def listing_from_card(
     floor, total_floors = parse_floor(card_text)
     condition = classify_property_condition(f"{title} {card_text}")
     facts = extract_alert_facts(f"{title} {card_text}")
-    street_match = STREET_PATTERN.search(f"{title} {card_text}")
+    # Location and title are separate source fields. Whole-card text repeats
+    # the title and appends locality/price/parameters, so it is not an address.
+    streets = {value for field in (location, title, *street_fields)
+               if (value := street_from_field(field))}
+    street = next(iter(streets)) if len(streets) == 1 else None
     listing_data = {
         "source": source,
         "source_listing_id": source_listing_id,
@@ -175,7 +180,7 @@ def listing_from_card(
         "city": city,
         "district": district,
         "description": f"{location}\n{card_text}",
-        "street": _clean_street(street_match.group(0)) if street_match else None,
+        "street": street,
         "floor": floor,
         "total_floors": total_floors,
         "construction_year": parse_year(card_text),
@@ -189,7 +194,3 @@ def listing_from_card(
     if email.sent_at is not None:
         listing_data["fetched_at"] = email.sent_at
     return PropertyListing.model_validate(listing_data)
-
-
-def _clean_street(value: str) -> str:
-    return value.strip()
