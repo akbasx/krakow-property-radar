@@ -4,6 +4,10 @@ A local Python project for monitoring property listings from Polish real-estate 
 
 ## Current status
 
+Telegram V2 preparation has a read-only, explicit-database preview and a future
+launch runbook in [Telegram V2 launch readiness](docs/telegram_v2_launch_readiness.md).
+The preview cannot send messages, delete history, or launch V2.
+
 The project has a working Gmail alert pipeline with normalization, hard filtering, profile-relative opportunity scoring, SQLite persistence, event detection, and Telegram notifications. It uses received alert emails and does not scrape portals.
 
 ## Planned architecture

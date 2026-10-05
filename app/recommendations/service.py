@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 from sqlalchemy import inspect, select
 
 from app.analytics import ListingMarketContext
@@ -138,35 +139,17 @@ class RecommendationService:
                 last_seen = ensure_utc(record.last_seen_at)
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
-                listing = effective_listing(session, record, record_to_listing(record))
-                if property_type is not None and listing.property_type is not property_type:
-                    continue
-                filtered = self.filter.evaluate(listing)
-                if filtered.decision is FilterDecision.REJECT:
-                    continue
-                opportunity = self.scorer.score(listing, filtered)
-                market_context = market_context_service.evaluate(
-                    listing, listing_id=record.id
+                candidate = self._assess_record(
+                    session, record, market_context_service, property_type=property_type
                 )
-                assessment = self.buyer_assessor.assess(
-                    listing, filtered, opportunity, market_context
-                )
-                category = self._category(opportunity.score, min_score)
+                if candidate is None:
+                    continue
+                listing = candidate.listing
+                category = self._category(candidate.opportunity.score, min_score)
                 ranked.append(
-                    Candidate(
-                        listing,
-                        opportunity,
-                        filtered.decision,
-                        last_seen,
-                        record.translated_title_tr
-                        if record.translation_source_title == listing.title
-                        and record.translation_normalization_version
-                        == TRANSLATION_NORMALIZATION_VERSION
-                        else None,
-                        category or RecommendationCategory.BEST_AVAILABLE,
-                        database_id=record.id,
-                        market_context=market_context,
-                        buyer_assessment=assessment,
+                    replace(
+                        candidate,
+                        category=category or RecommendationCategory.BEST_AVAILABLE,
                         confirmed_cluster_size=cluster_sizes.get(record.id, 1),
                     )
                 )
@@ -228,6 +211,69 @@ class RecommendationService:
 
         return self.candidates(buyer_report=True, **kwargs)
 
+    def launch_inventory_candidates(self, *, now, excluded):
+        """Assess every source row for an offline launch, without history/age gates.
+
+        Scoring and market semantics remain owned by the existing services. This
+        deliberately does not select representatives or suppress possible pairs.
+        Invalid facts are reported, never repaired or persisted.
+        """
+        from app.analytics import BenchmarkSettings
+        from app.monitoring.market_benchmark import build_market_context_service
+
+        market = build_market_context_service(
+            self.repository, BenchmarkSettings(), now=now, skip_invalid=True
+        )
+        candidates = []
+        with self.repository.session_factory() as session:
+            for record in session.scalars(select(ListingRecord).order_by(ListingRecord.id)):
+                try:
+                    candidate = self._assess_record(session, record, market)
+                except (ValidationError, ValueError, TypeError) as error:
+                    excluded.append({"listing_id": record.id, "reason": type(error).__name__})
+                    continue
+                if candidate is None:
+                    excluded.append({"listing_id": record.id, "reason": "hard_filter_reject"})
+                else:
+                    candidates.append(candidate)
+        return self.order_candidates(candidates)
+
+    def _assess_record(self, session, record, market, *, property_type=None):
+        listing = effective_listing(session, record, record_to_listing(record))
+        if property_type is not None and listing.property_type is not property_type:
+            return None
+        filtered = self.filter.evaluate(listing)
+        if filtered.decision is FilterDecision.REJECT:
+            return None
+        opportunity = self.scorer.score(listing, filtered)
+        context = market.evaluate(listing, listing_id=record.id)
+        assessment = self.buyer_assessor.assess(listing, filtered, opportunity, context)
+        return Candidate(
+            listing, opportunity, filtered.decision, ensure_utc(record.last_seen_at),
+            translated_title_tr=(
+                record.translated_title_tr
+                if record.translation_source_title == listing.title
+                and record.translation_normalization_version == TRANSLATION_NORMALIZATION_VERSION
+                else None
+            ),
+            category=self._category(opportunity.score, DEFAULT_SHORTLIST_THRESHOLD)
+            or RecommendationCategory.BEST_AVAILABLE,
+            database_id=record.id,
+            market_context=context,
+            buyer_assessment=assessment,
+        )
+
+    def order_candidates(self, candidates):
+        """Stable final buyer order; launch adapters must not reproduce this key."""
+        return sorted(candidates, key=self._ranking_key)
+
+    @staticmethod
+    def buyer_priority(candidate):
+        """Score equivalence before presentation/recency/identity tie breakers."""
+        assessment = candidate.buyer_assessment
+        assert assessment is not None
+        return (-assessment.ranking_score, -assessment.personal_score)
+
     def _category(self, score, min_score):
         if score >= max(DEFAULT_SHORTLIST_THRESHOLD, min_score):
             return RecommendationCategory.ABSOLUTE
@@ -249,8 +295,7 @@ class RecommendationService:
         assessment = candidate.buyer_assessment
         assert assessment is not None
         return (
-            -assessment.ranking_score,
-            -assessment.personal_score,
+            *self.buyer_priority(candidate),
             candidate.decision is not FilterDecision.MATCH,
             not in_city,
             not preferred,

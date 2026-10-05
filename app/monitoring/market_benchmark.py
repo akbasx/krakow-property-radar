@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import ValidationError
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import sessionmaker
 
@@ -28,13 +29,24 @@ from app.deduplication import (
 from app.models.property_listing import PropertyType
 
 
-def load_observations(repository: ListingRepository) -> list[InventoryObservation]:
+def load_observations(
+    repository: ListingRepository, *, skip_invalid: bool = False
+) -> list[InventoryObservation]:
     """Detach all inventory rows using SELECT-only repository infrastructure."""
 
     with repository.session_factory() as session:
         records = session.scalars(
             select(ListingRecord).order_by(ListingRecord.id)
         ).all()
+        if skip_invalid:
+            valid_records = []
+            for record in records:
+                try:
+                    record_to_listing(record)
+                except (ValidationError, ValueError, TypeError):
+                    continue
+                valid_records.append(record)
+            records = valid_records
         memberships = (
             session.execute(
                 select(
@@ -104,11 +116,12 @@ def build_market_context_service(
     settings: BenchmarkSettings | None = None,
     *,
     now: datetime | None = None,
+    skip_invalid: bool = False,
 ) -> ListingMarketContextService:
     """Build reusable raw and sensitivity engines from one inventory load."""
 
     reference = now or datetime.now(UTC)
-    raw_observations = load_observations(repository)
+    raw_observations = load_observations(repository, skip_invalid=skip_invalid)
     settings = settings or BenchmarkSettings.from_environment()
     raw_engine = BenchmarkEngine(raw_observations, settings, now=reference)
     adjusted_engine = BenchmarkEngine(
