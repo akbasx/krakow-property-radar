@@ -315,3 +315,130 @@ def test_read_only_sqlite_mode_and_query_only_enforced(inventory, monkeypatch):
     assert len(build_preview(path, PROFILE, as_of=NOW)["selected"]) == 1
     with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT count(*) FROM listings").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("match_type", ["EXACT", "PROBABLE", "POSSIBLE"])
+def test_integrated_launch_matches_original_assessment_with_bounded_reads(inventory, match_type):
+    from app.database.models import ManualListingEnrichment
+    from benchmarks.buyer_ranking import canonical_candidates
+    from benchmarks.ranking_reference import historical_module
+
+    path, repository = inventory
+    ids = [add(repository, value, condition="new" if value % 2 else "modern")
+           for value in range(40)]
+    cluster(repository, ids[:2], match_type)
+    with repository.session_factory.begin() as session:
+        # The raw canonical owner supplies cluster facts; the nonowner's
+        # conflicting overlay must not leak into either assessment path.
+        for identity, parking in zip(ids[:2], ["confirmed", "not_available"], strict=True):
+            session.add(ManualListingEnrichment(
+                listing_id=identity, parking_status=parking, condition="developer_standard",
+                construction_year=2021, verified_at=NOW, updated_at=NOW,
+            ))
+    profile = load_search_profile(PROFILE)
+    old_class = historical_module(
+        "app/recommendations/service.py", "0ecf3d29d7e888d0c330c8ad1beb3a468892c05e"
+    ).RecommendationService
+    old_excluded = []
+    original = old_class(repository, profile).launch_inventory_candidates(
+        now=NOW, excluded=old_excluded
+    )
+    queries = []
+    engine = repository.session_factory.kw["bind"]
+
+    def audit(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    before = path.read_bytes()
+    event.listen(engine, "before_cursor_execute", audit)
+    try:
+        excluded = []
+        integrated = RecommendationService(repository, profile).launch_inventory_candidates(
+            now=NOW, excluded=excluded
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", audit)
+    assert canonical_candidates(integrated) == canonical_candidates(original)
+    assert excluded == old_excluded == []
+    assert len(queries) <= 15
+    assert all(query.lstrip().upper().startswith(("SELECT", "PRAGMA")) for query in queries)
+    assert path.read_bytes() == before
+    assert integrated[0].market_context is not None
+
+
+def test_integrated_launch_invalid_cluster_preserves_exclusions(inventory):
+    from benchmarks.ranking_reference import historical_module
+
+    path, repository = inventory
+    ids = [add(repository, value) for value in range(3)]
+    cluster(repository, ids[:2])
+    with repository.session_factory.begin() as session:
+        session.get(ListingRecord, ids[1]).area_m2 = -10
+    profile = load_search_profile(PROFILE)
+    old_class = historical_module(
+        "app/recommendations/service.py", "0ecf3d29d7e888d0c330c8ad1beb3a468892c05e"
+    ).RecommendationService
+    for service_class in (old_class, RecommendationService):
+        excluded = []
+        candidates = service_class(repository, profile).launch_inventory_candidates(
+            now=NOW, excluded=excluded
+        )
+        assert [item.database_id for item in candidates] == [ids[2]]
+        assert excluded == [{"listing_id": identity, "reason": "ValidationError"}
+                            for identity in ids[:2]]
+    before = path.read_bytes()
+    preview = build_preview(path, PROFILE, as_of=NOW)
+    assert [item["listing_id"] for item in preview["selected"]] == [ids[2]]
+    assert path.read_bytes() == before
+
+
+def test_corrected_source_facts_feed_integrated_clusters_ranking_and_preview(
+    inventory, monkeypatch,
+):
+    from app.analytics import BenchmarkSettings
+    from app.deduplication.cross_source import ClusterService
+    from app.inventory.olx_html import OlxHtmlSnapshotParser
+    from app.models.property_listing import PropertyCondition
+    from app.normalize import effective_property_condition
+    from app.normalize.location import corroborated_street
+    from benchmarks.buyer_ranking import canonical_candidates
+    from benchmarks.ranking_reference import ranking_implementation
+    from tests.test_olx_html_import import card, page
+
+    path, repository = inventory
+    title = "Nowe mieszkanie 4 pokoje | stan deweloperski | 7 150 zł miesięcznego przychodu"
+    parsed = OlxHtmlSnapshotParser().parse_html(page(card(
+        title=title, price="884 000 zł", area="110 m²", location="Krakow, Dębniki",
+    )), observed_at=NOW).seeds[0].listing
+    street = corroborated_street("ul. Polna marketing text", "Krakow, ul. Polna")
+    values = parsed.model_dump(exclude={"price_per_m2_pln"})
+    values.update(
+        street=street, has_parking=True, has_garden=True, construction_year=2021,
+        condition=effective_property_condition(explicit=PropertyCondition.NEW, title=parsed.title),
+    )
+    corrected = type(parsed).model_validate(values)
+    assert (corrected.price_pln, corrected.city, corrected.street, corrected.condition) == (
+        884_000, "Kraków", "ul. Polna", PropertyCondition.DEVELOPER_STANDARD,
+    )
+    clusters = ClusterService(repository.session_factory)
+    for item in (corrected, corrected.model_copy(update={
+        "source": "gratka", "source_listing_id": "synthetic-corrected-alternative",
+    })):
+        repository.upsert_seeded_inventory(item, first_seen_at=NOW, last_seen_at=NOW)
+        clusters.assign_listing(item.source, item.source_listing_id)
+    monkeypatch.setattr(BenchmarkSettings, "from_environment", lambda: BenchmarkSettings())
+    results = []
+    for reference in ("2a85b9b63232f6875dc541686cc095e5ee045404", None):
+        with ranking_implementation(reference) as service_class:
+            results.append(service_class(repository, load_search_profile(PROFILE))
+                           .buyer_ranking_candidates(now=NOW))
+    assert canonical_candidates(results[0]) == canonical_candidates(results[1])
+    assert len(results[1]) == 1
+    assert results[1][0].buyer_assessment.detected_condition is PropertyCondition.DEVELOPER_STANDARD
+    assert "Condition confirmed: new" not in results[1][0].opportunity.reasons
+    before = path.read_bytes()
+    preview = build_preview(path, PROFILE, as_of=NOW)
+    assert len(preview["selected"]) == 1
+    assert len(preview["suppressed_duplicates"]) == 1
+    assert preview["selected"][0]["listing"]["price_pln"] == 884_000
+    assert path.read_bytes() == before
