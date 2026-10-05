@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import (
@@ -515,18 +515,36 @@ class ClusterService:
 
             listing = record_to_listing(record)
             candidate_clusters: list[tuple[int, DuplicateAssessment]] = []
-            cluster_ids = session.scalars(
-                select(PropertyCluster.id).order_by(PropertyCluster.id)
+            # These are mandatory matcher conditions, never similarity heuristics.
+            # Identity equality is handled above; the source identity is unique.
+            compatible_fields = (
+                ListingRecord.property_type == record.property_type,
+                ListingRecord.rooms == record.rooms,
+                or_(
+                    func.abs(ListingRecord.area_m2 - record.area_m2) <= AREA_TOLERANCE_M2,
+                    # The model accepts infinity: Python's inf - inf is NaN and
+                    # does not produce an area conflict. SQL NULL needs this arm.
+                    ListingRecord.area_m2 == record.area_m2,
+                ),
+            )
+            candidate_ids = (
+                select(PropertyClusterMember.cluster_id)
+                .join(ListingRecord, ListingRecord.id == PropertyClusterMember.listing_id)
+                .where(*compatible_fields)
+            )
+            # Load ALL members of each candidate cluster. Filtering members here
+            # would incorrectly admit stale or only partially compatible groups.
+            rows = session.execute(
+                select(PropertyClusterMember.cluster_id, ListingRecord)
+                .join(ListingRecord, ListingRecord.id == PropertyClusterMember.listing_id)
+                .join(PropertyCluster, PropertyCluster.id == PropertyClusterMember.cluster_id)
+                .where(PropertyClusterMember.cluster_id.in_(candidate_ids))
+                .order_by(PropertyClusterMember.cluster_id, PropertyClusterMember.id)
             ).all()
-            for cluster_id in cluster_ids:
-                members = session.scalars(
-                    select(ListingRecord)
-                    .join(
-                        PropertyClusterMember,
-                        PropertyClusterMember.listing_id == ListingRecord.id,
-                    )
-                    .where(PropertyClusterMember.cluster_id == cluster_id)
-                ).all()
+            members_by_cluster: dict[int, list[ListingRecord]] = {}
+            for cluster_id, member in rows:
+                members_by_cluster.setdefault(cluster_id, []).append(member)
+            for cluster_id, members in members_by_cluster.items():
                 assessments = [
                     compare_listings(listing, record_to_listing(member))
                     for member in members
@@ -550,6 +568,7 @@ class ClusterService:
                 select(ListingRecord).where(
                     ListingRecord.id != record.id,
                     ListingRecord.id.not_in(member_ids),
+                    *compatible_fields,
                 )
             ).all()
             unclustered_matches = [
