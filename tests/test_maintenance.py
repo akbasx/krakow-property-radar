@@ -450,8 +450,6 @@ def test_powershell_helper_contains_no_task_reconfiguration_or_process_killing()
         "Register-ScheduledTask",
         "Unregister-ScheduledTask",
         "Set-ScheduledTask",
-        "Enable-ScheduledTask",
-        "Disable-ScheduledTask",
         "Stop-Process",
         "taskkill",
     ]:

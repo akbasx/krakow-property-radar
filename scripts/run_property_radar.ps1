@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maintenance_gate.ps1')
 $logsDirectory = Join-Path $projectRoot "logs"
 $logPath = Join-Path $logsDirectory "property_radar.log"
 $lockPath = Join-Path $logsDirectory "property_radar.lock"
@@ -56,7 +57,13 @@ catch [System.IO.IOException] {
 }
 
 $exitCode = 0
+$maintenanceGate = $null
 try {
+    $maintenanceGate = Enter-MaintenanceGate -Root $projectRoot
+    if (Test-MaintenanceBarrier -Root $projectRoot) {
+        Write-RunLog 'Maintenance barrier active; refusing to spawn writer.'
+        exit 0
+    }
     Write-RunLog "Starting property radar run"
     Set-Location -LiteralPath $projectRoot
 
@@ -85,6 +92,8 @@ try {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $startInfo
     [void]$process.Start()
+    Exit-MaintenanceGate $maintenanceGate
+    $maintenanceGate = $null
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
@@ -112,6 +121,7 @@ catch {
     Write-RunLog "Property radar launcher failed: $($_.Exception.Message)"
 }
 finally {
+    Exit-MaintenanceGate $maintenanceGate
     $lockStream.Dispose()
 }
 

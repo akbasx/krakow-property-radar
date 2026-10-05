@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maintenance_gate.ps1')
 $logsDirectory = Join-Path $projectRoot "logs"
 $logPath = Join-Path $logsDirectory "telegram_control.log"
 $lockPath = Join-Path $logsDirectory "telegram_control.lock"
@@ -48,7 +49,13 @@ catch [System.IO.IOException] {
 }
 
 $exitCode = 0
+$maintenanceGate = $null
 try {
+    $maintenanceGate = Enter-MaintenanceGate -Root $projectRoot
+    if (Test-MaintenanceBarrier -Root $projectRoot) {
+        Write-RunLog 'Maintenance barrier active; refusing to spawn writer.'
+        exit 0
+    }
     Set-Location -LiteralPath $projectRoot
     if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
         throw "Virtual environment Python was not found at .venv\Scripts\python.exe."
@@ -68,6 +75,8 @@ try {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $startInfo
     [void]$process.Start()
+    Exit-MaintenanceGate $maintenanceGate
+    $maintenanceGate = $null
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
@@ -91,6 +100,7 @@ catch {
     Write-RunLog "Telegram control launcher failed: $($_.Exception.Message)"
 }
 finally {
+    Exit-MaintenanceGate $maintenanceGate
     $lockStream.Dispose()
 }
 

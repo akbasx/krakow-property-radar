@@ -95,6 +95,28 @@ def root_for_python(path):
     return value[: -len(suffix)] if value.endswith(suffix) else None
 
 
+def console_host(process):
+    """A System32 console host is infrastructure, never a cleanup target.
+
+    This exemption does not extend to its descendants, alternate executable paths,
+    unreadable identities, or unexpected arguments.
+    """
+    executable = canonical(process.get("executable"))
+    expected = canonical(
+        ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "conhost.exe")
+    )
+    argv = tokens(process.get("command_line"))
+    image = argv[0].removeprefix("\\??\\") if argv else ""
+    return (
+        process.get("name", "").lower() == "conhost.exe"
+        and executable == expected
+        and process.get("created")
+        and len(argv) == 2
+        and canonical(image) == expected
+        and re.fullmatch(r"0x[0-9a-fA-F]{1,16}", argv[1]) is not None
+    )
+
+
 def task_definition_ok(task, spec, root):
     actions = task.get("actions", [])
     if len(actions) != 1:
@@ -157,9 +179,17 @@ def inspect_processes(processes, root, stale_roots=(), base_executables=()):
         if (
             shell
             and trusted_powershell(executable)
+            and argv[1:4] == ["-NoProfile", "-NonInteractive", "-File"]
             and canonical(file_argument(argv))
             == canonical(str(Path(__file__).with_name("maintenance_windows.ps1")))
-            and argv[-2:] == ["-Operation", "Snapshot"]
+            and (
+                argv[-2:] == ["-Operation", "Snapshot"]
+                or (
+                    argv[-4:-2] == ["-Operation", "Snapshot"]
+                    and argv[-2] == "-ProductionRoot"
+                    and canonical(argv[-1]) == root
+                )
+            )
         ):
             continue
         spec = None
@@ -224,7 +254,12 @@ def inspect_processes(processes, root, stale_roots=(), base_executables=()):
                 row["reason"] = "Incomplete/unapproved identity or unexpected worker arguments"
             workers.append(row)
         elif python or shell:
-            relevant_hint = any("app." in a or "property-radar" in a.lower() for a in argv)
+            relevant_hint = any(
+                "app." in a
+                or "property-radar" in a.lower()
+                or any(canonical(a) == p or canonical(a).startswith(p + "\\") for p in approved)
+                for a in argv
+            )
             if not argv or not executable or relevant_hint:
                 ambiguous.append(
                     {
@@ -261,7 +296,7 @@ def inspect_processes(processes, root, stale_roots=(), base_executables=()):
     # instead of orphaning them and subsequently mistaking them for unrelated processes.
     unknown_trees = set()
     for process in processes:
-        if process["pid"] in identified or process["pid"] in observer_pids:
+        if process["pid"] in identified or process["pid"] in observer_pids or console_host(process):
             continue
         current = process
         seen = {current["pid"]}
@@ -419,10 +454,11 @@ def probe_database(path):
 
 
 class WindowsBackend:
-    def __init__(self):
+    def __init__(self, root=None):
         if os.name != "nt":
             raise RuntimeError("Windows is required")
         self.helper = Path(__file__).with_name("maintenance_windows.ps1")
+        self.root = root
         self.powershell = str(
             Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         )
@@ -438,9 +474,36 @@ class WindowsBackend:
             operation,
         ]
         if task:
-            if task not in {s.name for s in SPECS if s.enabled}:
+            if task not in {s.name for s in SPECS} or (
+                operation == "StartTask" and task == SPECS[-1].name
+            ):
                 raise RuntimeError("Task is outside writer allowlist")
-            argv.extend(["-TaskName", task])
+            argv.extend(["-TaskName", task, "-Execute"])
+            if not self.root:
+                raise RuntimeError("Explicit production root required for task mutation")
+            snapshot = self.snapshot()
+            matches = [t for t in snapshot["tasks"] if t["name"] == task]
+            spec = next(s for s in SPECS if s.name == task)
+            if (
+                len(matches) != 1
+                or matches[0].get("error")
+                or not task_definition_ok(matches[0], spec, str(self.root))
+            ):
+                raise RuntimeError("Fresh task identity invalid; refusing mutation")
+            action = matches[0]["actions"][0]
+            # Recheck the SAME approved action in PowerShell immediately before mutation.
+            argv.extend(
+                [
+                    "-ExpectedArguments",
+                    action["arguments"],
+                    "-ExpectedExecutable",
+                    action["executable"],
+                ]
+            )
+            if action.get("working_directory"):
+                argv.extend(["-ExpectedWorkingDirectory", action["working_directory"]])
+        if operation == "Snapshot" and self.root:
+            argv.extend(["-ProductionRoot", str(self.root)])
         result = subprocess.run(
             argv,
             capture_output=True,
@@ -461,6 +524,9 @@ class WindowsBackend:
 
     def start_task(self, name):
         self._call("StartTask", name)
+
+    def set_task_enabled(self, name, enabled):
+        self._call("EnableTask" if enabled else "DisableTask", name)
 
     def terminate(self, worker):
         """Revalidate identity, then pin a kernel handle before terminating that process only."""
@@ -565,6 +631,13 @@ def run_operation(
         result["operation_status"] = "REFUSED_INVALID_TASK_DEFINITION"
         return result, 1
     if command == "start":
+        try:
+            from .maintenance_session import SessionStore
+        except ImportError:
+            from maintenance_session import SessionStore
+        if SessionStore(root).read()[1]:
+            result["operation_status"] = "REFUSED_ACTIVE_MAINTENANCE_BARRIER"
+            return result, 1
         daily = result["tasks"][-1]
         if (
             not all(t["enabled"] for t in writers)
@@ -670,7 +743,17 @@ def runtime_bases(root):
 
 def main(argv=None, backend=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["status", "verify", "stop", "start"])
+    parser.add_argument(
+        "command", choices=["status", "verify", "stop", "start", "enter", "exit", "recover"]
+    )
+    parser.add_argument("--session-id", help="Required to mutate/resume an existing session")
+    parser.add_argument("--db-operation-complete", action="store_true")
+    parser.add_argument("--acknowledge-stale", action="store_true")
+    parser.add_argument(
+        "--terminate-survivors",
+        action="store_true",
+        help="Authorize identity-pinned cleanup after graceful wait (enter/recover)",
+    )
     parser.add_argument("--production-root", type=Path)
     parser.add_argument(
         "--stale-root",
@@ -697,8 +780,12 @@ def main(argv=None, backend=None):
     args = parser.parse_args(argv)
     if args.timeout < 0 or args.timeout > 300 or not float("-inf") < args.timeout < float("inf"):
         parser.error("--timeout must be finite and between 0 and 300 seconds")
-    if args.execute and args.command not in {"stop", "start"}:
-        parser.error("--execute applies only to stop/start")
+    if args.execute and args.command not in {"stop", "start", "enter", "exit", "recover"}:
+        parser.error("--execute applies only to stop/start/enter/exit/recover")
+    if args.terminate_survivors and args.command not in {"enter", "recover"}:
+        parser.error("--terminate-survivors applies only to enter/recover")
+    if args.db_operation_complete and args.command != "exit":
+        parser.error("--db-operation-complete applies only to exit")
     if args.maintenance and args.command != "verify":
         parser.error("--maintenance applies only to verify")
     root = args.production_root or Path(__file__).resolve().parents[1]
@@ -709,24 +796,59 @@ def main(argv=None, backend=None):
     if any(not p.is_absolute() for p in args.stale_root):
         parser.error("--stale-root must be absolute")
     try:
-        result, code = run_operation(
-            backend or WindowsBackend(),
-            args.command,
-            str(root),
-            execute=args.execute,
-            stale_roots=[str(p) for p in args.stale_root],
-            base_executables=runtime_bases(root),
-            timeout=args.timeout,
-            database_probe=(lambda: {"readable": False, "reason": "Inspection skipped"})
+        actual_backend = backend or WindowsBackend(root)
+        probe = (
+            (lambda: {"readable": False, "reason": "Inspection skipped"})
             if args.skip_database
-            else lambda: probe_database(root / "data/property_radar.db"),
+            else lambda: probe_database(root / "data/property_radar.db")
         )
+        if args.command in {"status", "verify", "enter", "exit", "recover"}:
+            try:
+                from .maintenance_session import run_session
+            except ImportError:
+                from maintenance_session import run_session
+            result, code = run_session(
+                actual_backend,
+                args.command,
+                root,
+                execute=args.execute,
+                session_id=args.session_id,
+                db_operation_complete=args.db_operation_complete,
+                acknowledge_stale=args.acknowledge_stale,
+                terminate_survivors=args.terminate_survivors,
+                stale_roots=[str(p) for p in args.stale_root],
+                base_executables=runtime_bases(root),
+                timeout=args.timeout,
+                database_probe=probe,
+            )
+            if args.command in {"status", "verify"} and not args.maintenance:
+                code = 0 if result["overall_status"] in {"HEALTHY", "MAINTENANCE_READY"} else 1
+        else:
+            # Legacy stop/start remain V1 behavior and never authorize database work.
+            result, code = run_operation(
+                actual_backend,
+                args.command,
+                str(root),
+                execute=args.execute,
+                stale_roots=[str(p) for p in args.stale_root],
+                base_executables=runtime_bases(root),
+                timeout=args.timeout,
+                database_probe=probe,
+            )
         if args.maintenance:
             code = 0 if result["safe_for_maintenance"] else 2
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as error:
         result = {
             "overall_status": "UNKNOWN",
             "safe_for_maintenance": False,
+            "safe_for_db_maintenance": False,
             "maintenance_status": "NOT SAFE FOR DB MAINTENANCE",
             "warnings": ["Inspection failed; no safety/health conclusion is available"],
             "inspection_error": type(error).__name__,
@@ -736,6 +858,14 @@ def main(argv=None, backend=None):
         print(json.dumps(result, indent=2))
     else:
         print(f"{result['overall_status']} | {result['maintenance_status']}")
+        if result.get("safety_scope"):
+            print(f"Scope: {result['safety_scope']}")
+        if session := result.get("maintenance_session"):
+            print(f"Session: {session['session_id']} | phase={session['phase']}")
+        for journal in result.get("pending_exit_journals", []):
+            print(f"Pending exit: {journal['session_id']} | phase={journal['phase']}")
+        if result.get("recovery_advice"):
+            print(result["recovery_advice"])
         for task in result.get("tasks", []):
             print(
                 f"Task: {task['name']} | {task['state']} | enabled={task['enabled']} "

@@ -775,12 +775,13 @@ propagates runner failures with a non-zero exit code.
 
 ## Windows Task Scheduler
 
-For conservative production status, quiescence, start, and verification, see
+For production status, maintenance sessions, restart barriers, and verification, see
 [Windows production maintenance](docs/production_maintenance.md). The maintenance
-commands default to dry-run for start/stop and never rewrite task definitions.
-Current production policy keeps Daily Top Picks disabled. Observed quiescence
-alone does not establish an exclusive DB maintenance window; the guide documents
-the explicit refusal boundary and the required external maintenance gate.
+commands default to dry-run for every mutation and never rewrite task definitions.
+`enter` preserves original task policy, blocks launcher restarts, and verifies
+writer quiescence; `exit` requires a session ID and declared completion of DB work.
+Daily Top Picks stays disabled. SAFE requires the full barrier contract and
+does not reserve exclusive access against arbitrary external SQLite clients.
 
 Two independent scheduled jobs are supported:
 
