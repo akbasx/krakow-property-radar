@@ -775,6 +775,13 @@ propagates runner failures with a non-zero exit code.
 
 ## Windows Task Scheduler
 
+For conservative production status, quiescence, start, and verification, see
+[Windows production maintenance](docs/production_maintenance.md). The maintenance
+commands default to dry-run for start/stop and never rewrite task definitions.
+Current production policy keeps Daily Top Picks disabled. Observed quiescence
+alone does not establish an exclusive DB maintenance window; the guide documents
+the explicit refusal boundary and the required external maintenance gate.
+
 Two independent scheduled jobs are supported:
 
 - `Krakow Property Radar` runs every 10 minutes and processes live Gmail observations
