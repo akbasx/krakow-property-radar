@@ -276,6 +276,25 @@ class BenchmarkEngine:
         )
 
 
+class SnapshotBenchmarkEngine(BenchmarkEngine):
+    """Cache exact cohort statistics for one immutable ranking inventory snapshot.
+
+    The ordinary engine remains available for callers that modify observations.
+    Snapshot engines are rebuilt for each market-context run, never shared across
+    imports, manual edits or time windows. Exact scope names preserve output labels.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._statistics_cache = {}
+
+    def statistics(self, property_type, scope, scope_name):
+        key = (property_type, scope, scope_name)
+        if key not in self._statistics_cache:
+            self._statistics_cache[key] = super().statistics(property_type, scope, scope_name)
+        return self._statistics_cache[key]
+
+
 def evidence_quality(benchmark: BenchmarkStats) -> EvidenceQuality:
     """Classify data coverage, never property or investment quality."""
 

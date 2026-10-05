@@ -258,40 +258,54 @@ def find_possible_duplicates(
 
     cluster_ids_by_listing_id = cluster_ids_by_listing_id or {}
     candidates: list[PossibleDuplicateCandidate] = []
-    ordered = sorted(listings, key=lambda item: item.database_id)
-    for index, first in enumerate(ordered):
-        for second in ordered[index + 1:]:
-            if listing_ids is not None and not (
-                first.database_id in listing_ids or second.database_id in listing_ids
-            ):
-                continue
-            if listing_id is not None and listing_id not in {
-                first.database_id,
-                second.database_id,
-            }:
-                continue
-            if not include_same_source and first.listing.source == second.listing.source:
-                continue
-            if not _is_possible_prefilter_match(first.listing, second.listing):
-                continue
-            first_cluster_id = cluster_ids_by_listing_id.get(first.database_id)
-            second_cluster_id = cluster_ids_by_listing_id.get(second.database_id)
-            if first_cluster_id is not None and first_cluster_id == second_cluster_id:
-                continue
-            assessment = compare_listings(first.listing, second.listing)
-            if (
-                assessment.match_type is MatchType.POSSIBLE
-                and assessment.score >= min_score
-            ):
-                candidates.append(
-                    PossibleDuplicateCandidate(
-                        first,
-                        second,
-                        assessment,
-                        first_cluster_id,
-                        second_cluster_id,
+    # These are mandatory prefilter conditions, not new similarity heuristics.
+    # Normalize once per observation and sweep area within each exact cohort.
+    cohorts = {}
+    for item in listings:
+        listing = item.listing
+        key = (listing.property_type, normalize_text(listing.city), listing.rooms)
+        cohorts.setdefault(key, []).append(item)
+    for cohort in cohorts.values():
+        ordered = sorted(cohort, key=lambda item: (item.listing.area_m2, item.database_id))
+        for index, left in enumerate(ordered):
+            for second_index in range(index + 1, len(ordered)):
+                right = ordered[second_index]
+                if abs(left.listing.area_m2 - right.listing.area_m2) > AREA_TOLERANCE_M2:
+                    break
+                # Preserve the original argument/evidence orientation, regardless
+                # of area order. Equal infinities retain the prefilter's behavior.
+                first, second = sorted((left, right), key=lambda item: item.database_id)
+                if listing_ids is not None and not (
+                    first.database_id in listing_ids or second.database_id in listing_ids
+                ):
+                    continue
+                if listing_id is not None and listing_id not in {
+                    first.database_id,
+                    second.database_id,
+                }:
+                    continue
+                if not include_same_source and first.listing.source == second.listing.source:
+                    continue
+                if not _is_possible_prefilter_match(first.listing, second.listing):
+                    continue
+                first_cluster_id = cluster_ids_by_listing_id.get(first.database_id)
+                second_cluster_id = cluster_ids_by_listing_id.get(second.database_id)
+                if first_cluster_id is not None and first_cluster_id == second_cluster_id:
+                    continue
+                assessment = compare_listings(first.listing, second.listing)
+                if (
+                    assessment.match_type is MatchType.POSSIBLE
+                    and assessment.score >= min_score
+                ):
+                    candidates.append(
+                        PossibleDuplicateCandidate(
+                            first,
+                            second,
+                            assessment,
+                            first_cluster_id,
+                            second_cluster_id,
+                        )
                     )
-                )
     return sorted(
         candidates,
         key=lambda item: (
@@ -314,24 +328,32 @@ def group_possible_duplicates(
     pairs = find_possible_duplicates(
         listings, min_score=min_score, include_same_source=False
     )
-    compatible = {
-        frozenset((pair.listing_a.database_id, pair.listing_b.database_id))
-        for pair in pairs
-    }
+    compatible = {}
+    for pair in pairs:
+        first, second = pair.listing_a.database_id, pair.listing_b.database_id
+        compatible.setdefault(first, set()).add(second)
+        compatible.setdefault(second, set()).add(first)
     groups: list[list[ListingSnapshot]] = []
+    group_by_member = {}
     for item in sorted(listings, key=lambda snapshot: snapshot.database_id):
+        neighbours = compatible.get(item.database_id, set())
+        # Every matching group's members must be neighbours. Only those groups
+        # can pass complete-link, retaining ambiguity and original group order.
+        candidate_groups = sorted({
+            group_by_member[database_id]
+            for database_id in neighbours if database_id in group_by_member
+        })
         matches = [
-            group
-            for group in groups
-            if all(
-                frozenset((item.database_id, member.database_id)) in compatible
-                for member in group
-            )
+            index for index in candidate_groups
+            if all(member.database_id in neighbours for member in groups[index])
         ]
         if len(matches) == 1:
-            matches[0].append(item)
+            group_index = matches[0]
+            groups[group_index].append(item)
         else:
+            group_index = len(groups)
             groups.append([item])
+        group_by_member[item.database_id] = group_index
     return groups
 
 
