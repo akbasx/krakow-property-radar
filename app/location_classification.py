@@ -60,6 +60,14 @@ def normalize_locality(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", without_marks).strip()
 
 
+def canonical_city(value: str) -> str:
+    """Normalize only the known Krakow spelling alias, without guessing locality."""
+
+    if unicodedata.normalize("NFC", value.strip()).casefold() in {"krakow", "kraków"}:
+        return "Kraków"
+    return value
+
+
 def classify_buyer_location(city: str, preferred_city: str) -> LocationClassification:
     """Classify a city/locality field without inventing exact distances."""
 

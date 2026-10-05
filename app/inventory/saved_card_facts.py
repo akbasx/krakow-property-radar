@@ -8,7 +8,6 @@ from bs4 import Tag
 from app.gmail.parsers.portal_alerts import (
     AREA_PATTERN,
     PRICE_PATTERN,
-    STREET_PATTERN,
     parse_area,
     parse_floor,
     parse_price,
@@ -19,6 +18,7 @@ from app.inventory.models import InventorySeed
 from app.inventory.otodom_html import _city_and_district
 from app.models.property_listing import MarketType, PropertyCondition, PropertyListing
 from app.normalize import classify_property_condition, extract_alert_facts
+from app.normalize.location import corroborated_street, street_from_field
 
 
 def card_text(card: Tag, field: str) -> str:
@@ -82,7 +82,16 @@ def seed_from_saved_card(
         elif re.search(r"\bgaraż w cenie\b|\bdom z garażem\b", title, re.I):
             parking = True
     outdoors = extract_alert_facts(title)
-    street_match = STREET_PATTERN.search(description)
+    # The shared DOM nests a separate advertisement/title span, prose and footer.
+    # Read each separately for streets; flattening them consumed the next field.
+    street_fields = [node.get_text(" ", strip=True)
+                     for node in description_node.find_all(["div", "span"], recursive=False)
+                     if "description__footer" not in node.get("class", [])
+                     ] if description_node else []
+    street = corroborated_street(description, location) or next(
+        (value for field in street_fields or [description]
+         if (value := street_from_field(field))), None,
+    )
     market_match = re.search(r"\brynek\s*:\s*(pierwotny|wtórny)\b", description, re.I)
     listing = PropertyListing.model_validate({
         "source": source, "source_listing_id": identity, "url": url,
@@ -95,7 +104,7 @@ def seed_from_saved_card(
         "has_parking": parking, "has_garden": outdoors.garden,
         "has_balcony": outdoors.balcony, "has_terrace": outdoors.terrace,
         "condition": None if condition is PropertyCondition.UNKNOWN else condition,
-        "street": street_match.group(0).strip() if street_match else None, "fetched_at": timestamp,
+        "street": street, "fetched_at": timestamp,
     })
     return InventorySeed(listing, timestamp, preserve_existing=True), ()
 

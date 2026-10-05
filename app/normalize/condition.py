@@ -62,10 +62,15 @@ def effective_property_condition(
     title: str,
     description: str | None = None,
 ) -> PropertyCondition:
-    """Prefer stored normalization, falling back to original Polish text."""
+    """Prefer explicit facts, correcting the legacy NEW/developer-finish conflict."""
 
     text = " ".join(value for value in (title, description) if value)
     classified = classify_property_condition(text)
+    # Historical classifiers mapped developer finish to NEW. The current parser
+    # no longer does, but persisted observations still carry that legacy value.
+    # Limit this correction to NEW; verified modern/renovated overrides survive.
+    if explicit is PropertyCondition.NEW and classified is PropertyCondition.DEVELOPER_STANDARD:
+        return PropertyCondition.DEVELOPER_STANDARD
     if (
         explicit is PropertyCondition.NEW
         and classified is PropertyCondition.UNKNOWN

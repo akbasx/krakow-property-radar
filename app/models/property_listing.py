@@ -3,7 +3,9 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+
+from app.location_classification import canonical_city
 
 
 class PropertyType(StrEnum):
@@ -95,6 +97,11 @@ class PropertyListing(BaseModel):
     seller_type: SellerType | None = None
     published_at: datetime | None = None
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("city")
+    @classmethod
+    def normalize_city(cls, value: str) -> str:
+        return canonical_city(value)
 
     @computed_field
     @property

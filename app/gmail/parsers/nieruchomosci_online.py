@@ -52,7 +52,11 @@ class NieruchomosciOnlineEmailParser:
                 "",
             )
             location = _location(card)
-            listing = listing_from_card(source="nieruchomosci_online", source_listing_id=identity, url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email)
+            street_fields = tuple(candidate.get_text(" ", strip=True)
+                                  for candidate in card.find_all("a", href=True)
+                                  if (target := canonical_nieruchomosci_url(candidate["href"]))
+                                  and nieruchomosci_identity(target) == identity)
+            listing = listing_from_card(source="nieruchomosci_online", source_listing_id=identity, url=url, property_type=property_type, title=title, location=location, card_text=card.get_text(" ", strip=True), email=email, street_fields=street_fields)
             if listing is not None:
                 seen.add(identity)
                 listings.append(listing)
