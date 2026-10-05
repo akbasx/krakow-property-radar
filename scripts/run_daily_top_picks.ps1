@@ -5,6 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maintenance_gate.ps1')
 $logsDirectory = Join-Path $projectRoot "logs"
 $logPath = Join-Path $logsDirectory "daily_top_picks.log"
 $lockPath = Join-Path $logsDirectory "daily_top_picks.lock"
@@ -57,7 +58,13 @@ catch [System.IO.IOException] {
 }
 
 $exitCode = 0
+$maintenanceGate = $null
 try {
+    $maintenanceGate = Enter-MaintenanceGate -Root $projectRoot
+    if (Test-MaintenanceBarrier -Root $projectRoot) {
+        Write-RunLog 'Maintenance barrier active; refusing to spawn writer.'
+        exit 0
+    }
     $mode = if ($DryRun) { "dry-run" } else { "production" }
     Write-RunLog "Starting Daily Top Picks run"
     Write-RunLog "Mode: $mode"
@@ -80,8 +87,26 @@ try {
     $displayArguments = [string]::Join(" ", [string[]]$runnerArguments)
     Write-RunLog "Command: .venv\Scripts\python.exe $displayArguments"
 
-    $processOutput = & $pythonPath @runnerArguments 2>&1
-    $processExitCode = $LASTEXITCODE
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $pythonPath
+    $startInfo.Arguments = $runnerArguments -join ' '
+    $startInfo.WorkingDirectory = $projectRoot
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $utf8NoBom
+    $startInfo.StandardErrorEncoding = $utf8NoBom
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    Exit-MaintenanceGate $maintenanceGate
+    $maintenanceGate = $null
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $processExitCode = $process.ExitCode
+    $processOutput = @($stdoutTask.Result, $stderrTask.Result) -split "`r?`n"
     foreach ($outputLine in $processOutput) {
         $text = $outputLine.ToString()
         Add-Utf8LogLine $text
@@ -102,6 +127,7 @@ catch {
     Write-RunLog "Daily Top Picks launcher failed: $($_.Exception.Message)"
 }
 finally {
+    Exit-MaintenanceGate $maintenanceGate
     $lockStream.Dispose()
 }
 

@@ -775,6 +775,14 @@ propagates runner failures with a non-zero exit code.
 
 ## Windows Task Scheduler
 
+For production status, maintenance sessions, restart barriers, and verification, see
+[Windows production maintenance](docs/production_maintenance.md). The maintenance
+commands default to dry-run for every mutation and never rewrite task definitions.
+`enter` preserves original task policy, blocks launcher restarts, and verifies
+writer quiescence; `exit` requires a session ID and declared completion of DB work.
+Daily Top Picks stays disabled. SAFE requires the full barrier contract and
+does not reserve exclusive access against arbitrary external SQLite clients.
+
 Two independent scheduled jobs are supported:
 
 - `Krakow Property Radar` runs every 10 minutes and processes live Gmail observations
