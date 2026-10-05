@@ -88,6 +88,12 @@ def effective_listing(session, record, listing):
             ManualListingEnrichment.listing_id == target.listing_id
         )
     )
+    return apply_manual_facts(listing, manual)
+
+
+def apply_manual_facts(listing, manual):
+    """Apply a resolved manual record, also used by batched read-only ranking."""
+
     if manual is None:
         return listing
     parking = (

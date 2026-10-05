@@ -7,12 +7,13 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from dotenv import load_dotenv
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 
 from app.analytics import ListingMarketContext
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import (
     ListingRecord,
+    ManualListingEnrichment,
     PropertyClusterMember,
     RecommendationRecord,
 )
@@ -22,7 +23,7 @@ from app.deduplication import (
     select_representative,
 )
 from app.filters import FilterDecision, HardFilterEngine
-from app.manual_enrichment import effective_listing
+from app.manual_enrichment import apply_manual_facts
 from app.models.property_listing import PropertyListing, PropertyType
 from app.scoring import (
     DEFAULT_SHORTLIST_THRESHOLD,
@@ -132,13 +133,25 @@ class RecommendationService:
             records = session.scalars(select(ListingRecord)).all()
             representative_ids = _representative_listing_ids(session, records)
             cluster_sizes = _confirmed_cluster_sizes(session)
+            # Representatives were chosen from raw source facts, exactly as
+            # enrichment target resolution does. Overlay only their own manual
+            # facts; market observations continue to use unmodified source facts.
+            manual_by_id = {}
+            if inspect(session.get_bind()).has_table("manual_listing_enrichments"):
+                manual_by_id = {
+                    manual.listing_id: manual
+                    for manual in session.scalars(select(ManualListingEnrichment))
+                }
+            previous_by_id = {} if buyer_report else None
             for record in records:
                 if record.id not in representative_ids:
                     continue
                 last_seen = ensure_utc(record.last_seen_at)
                 if not now - timedelta(days=self.settings.max_age_days) <= last_seen <= now:
                     continue
-                listing = effective_listing(session, record, record_to_listing(record))
+                listing = apply_manual_facts(
+                    record_to_listing(record), manual_by_id.get(record.id)
+                )
                 if property_type is not None and listing.property_type is not property_type:
                     continue
                 filtered = self.filter.evaluate(listing)
@@ -170,16 +183,10 @@ class RecommendationService:
                         confirmed_cluster_size=cluster_sizes.get(record.id, 1),
                     )
                 )
+                if previous_by_id is None:
+                    previous_by_id = _latest_recommendations(session)
                 previous_by_identity[(listing.source, listing.source_listing_id)] = (
-                    session.scalar(
-                        select(RecommendationRecord)
-                        .where(RecommendationRecord.listing_id == record.id)
-                        .order_by(
-                            RecommendationRecord.recommended_at.desc(),
-                            RecommendationRecord.id.desc(),
-                        )
-                        .limit(1)
-                    )
+                    previous_by_id.get(record.id)
                 )
 
         ranked.sort(key=self._ranking_key)
@@ -267,7 +274,7 @@ class RecommendationService:
         # records and cluster tables remain untouched.
         if len(candidates) <= 1:
             return candidates[:limit]
-        by_id = {candidate.database_id: candidate for candidate in candidates}
+        rank_by_id = {candidate.database_id: index for index, candidate in enumerate(candidates)}
         snapshots = [
             ListingSnapshot(
                 candidate.database_id,
@@ -283,7 +290,7 @@ class RecommendationService:
             ids = tuple(item.database_id for item in group)
             winner = min(
                 ids,
-                key=lambda database_id: candidates.index(by_id[database_id]),
+                key=rank_by_id.__getitem__,
             )
             for database_id in ids:
                 grouped_ids[database_id] = (
@@ -399,6 +406,26 @@ def _representative_listing_ids(session, records):
         ]
         selected.add(select_representative(snapshots).database_id)
     return selected
+
+
+def _latest_recommendations(session):
+    """One latest delivery per listing, preserving timestamp then ID tie order."""
+
+    latest = select(
+        RecommendationRecord.id,
+        func.row_number().over(
+            partition_by=RecommendationRecord.listing_id,
+            order_by=(RecommendationRecord.recommended_at.desc(), RecommendationRecord.id.desc()),
+        ).label("position"),
+    ).subquery()
+    return {
+        record.listing_id: record
+        for record in session.scalars(
+            select(RecommendationRecord)
+            .join(latest, latest.c.id == RecommendationRecord.id)
+            .where(latest.c.position == 1)
+        )
+    }
 
 
 def _confirmed_cluster_sizes(session):

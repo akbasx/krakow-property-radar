@@ -17,6 +17,7 @@ from app.analytics import (
     InventoryObservation,
     ListingMarketContextService,
 )
+from app.analytics.market_benchmark import SnapshotBenchmarkEngine
 from app.database import ListingRepository, create_database_engine
 from app.database.conversion import ensure_utc, record_to_listing
 from app.database.models import ListingRecord, PropertyClusterMember
@@ -110,8 +111,8 @@ def build_market_context_service(
     reference = now or datetime.now(UTC)
     raw_observations = load_observations(repository)
     settings = settings or BenchmarkSettings.from_environment()
-    raw_engine = BenchmarkEngine(raw_observations, settings, now=reference)
-    adjusted_engine = BenchmarkEngine(
+    raw_engine = SnapshotBenchmarkEngine(raw_observations, settings, now=reference)
+    adjusted_engine = SnapshotBenchmarkEngine(
         possible_duplicate_adjusted_observations(raw_engine.observations),
         settings,
         now=reference,
