@@ -184,7 +184,9 @@ Existing `followup set-status ... FAVORITE|REJECTED|NEEDS_INFO --user-id ...` is
 Reject reasons remain shared append-only property notes, matching prior note semantics.
 `followup` without buyer identity cannot recreate global personal statuses after migration.
 
-Before production merge, the operator must confirm the primary buyer, authorized IDs,
-and shared chat access; any ambiguous legacy timestamps or joined tracked clusters need
-manual review. Private-chat broadcasting and private viewing impressions are future
-product choices, not prerequisites for this shared-context mode.
+Deployment may first retain only the legacy single-user configuration, without running
+the personal-decision migration. Before later enabling Shared Buyer mode, the operator
+must confirm the primary buyer, authorized IDs and shared chat access; any ambiguous
+legacy timestamps or joined tracked clusters need manual review. Private-chat
+broadcasting and private viewing impressions are future product choices, not
+prerequisites for this shared-context mode.
