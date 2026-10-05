@@ -22,6 +22,7 @@ class BuyerSettings:
     primary_buyer_id: int | None = None
     display_labels: tuple[tuple[int, str], ...] = ()
     legacy_user_id: int | None = None
+    shared_mode_requested: bool = False
 
     @classmethod
     def from_environment(
@@ -92,7 +93,10 @@ class BuyerSettings:
                 raise TelegramConfigurationError(
                     "TELEGRAM_BUYER_LABELS must map allowed IDs to unique labels (1-24 characters)."
                 ) from None
-        return cls(ids, primary, tuple(sorted(labels.items())), legacy)
+        return cls(
+            ids, primary, tuple(sorted(labels.items())), legacy,
+            shared_mode_requested=bool(raw_ids or raw_primary or raw_labels),
+        )
 
     def require_allowed_user_ids(self) -> tuple[int, ...]:
         if not self.allowed_user_ids:
@@ -112,6 +116,7 @@ class TelegramSettings:
     allowed_user_ids: tuple[int, ...] = ()
     primary_buyer_id: int | None = None
     buyer_labels: tuple[tuple[int, str], ...] = ()
+    shared_mode_requested: bool = False
 
     @classmethod
     def from_environment(
@@ -141,6 +146,7 @@ class TelegramSettings:
             allowed_user_ids=buyers.allowed_user_ids,
             primary_buyer_id=buyers.primary_buyer_id,
             buyer_labels=buyers.display_labels,
+            shared_mode_requested=buyers.shared_mode_requested,
         )
 
     def require_allowed_user_ids(self) -> tuple[int, ...]:

@@ -79,9 +79,14 @@ class TelegramControlService:
         ids = tuple(allowed_user_ids) or ((allowed_user_id,) if allowed_user_id else ())
         if allowed_user_id is not None and allowed_user_id not in ids:
             raise ValueError("Legacy allowed user must be included in the active buyers.")
-        self._decisions = BuyerDecisionService(followups.session_factory, ids)
-        self._decisions.require_ready()
-        self._allowed_user_ids = frozenset(self._decisions.active_buyer_ids)
+        decisions = BuyerDecisionService(followups.session_factory, ids)
+        self._allowed_user_ids = frozenset(decisions.active_buyer_ids)
+        self._decisions = decisions
+        if allowed_user_id is not None and not allowed_user_ids and not decisions.is_ready():
+            # Keep the original single-buyer workflow until explicit migration.
+            self._decisions = None
+        else:
+            decisions.require_ready()
         self._buyer_labels = dict(buyer_labels or {})
 
     def process_update(self, update: object) -> None:
@@ -112,6 +117,9 @@ class TelegramControlService:
             return
         listing_id, action = parsed
         if action == "STATUS":
+            if self._decisions is None:
+                self._answer(callback_id, "Use the buttons below to update follow-up.")
+                return
             try:
                 snapshot = self._decisions.get(listing_id)
             except LookupError, ValueError:
@@ -131,10 +139,11 @@ class TelegramControlService:
                 "REJECTED": BuyerDecision.REJECTED,
                 "NEEDS_INFO": BuyerDecision.NEEDS_INFO,
             }.get(action)
-            if personal is not None:
+            if personal is not None and self._decisions is not None:
                 self._decisions.set_decision(listing_id, user_id, personal)
                 snapshot = self._followups.get(listing_id)
             else:
+                personal = None
                 snapshot = self._followups.set_status(listing_id, status)
         except LookupError, ValueError:
             self._answer(callback_id, "Unable to update this property.")
@@ -164,7 +173,7 @@ class TelegramControlService:
             return
         parts = text.strip().split()
         command = parts[0].split("@", 1)[0] if parts else ""
-        if command in {"/shortlist", "/shared", "/decisions"}:
+        if self._decisions is not None and command in {"/shortlist", "/shared", "/decisions"}:
             self._process_decision_command(chat_id, user_id, command, parts)
             return
         if command == "/viewed":
@@ -217,6 +226,7 @@ class TelegramControlService:
         command: str,
         parts: list[str],
     ) -> None:
+        assert self._decisions is not None
         try:
             if command == "/decisions":
                 if len(parts) != 2:
@@ -261,8 +271,12 @@ class TelegramControlService:
                 reply_markup=build_followup_keyboard(
                     snapshot.listing_id,
                     snapshot.status,
-                    decisions=self._decisions.get(snapshot.listing_id),
+                    decisions=(
+                        self._decisions.get(snapshot.listing_id)
+                        if self._decisions is not None else None
+                    ),
                     labels=self._buyer_labels,
+                    legacy=self._decisions is None,
                 ),
             )
         except Exception as error:  # A stale/deleted Telegram message must not undo the DB state.

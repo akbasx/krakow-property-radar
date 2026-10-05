@@ -604,7 +604,10 @@ TELEGRAM_PRIMARY_BUYER_ID=<original-buyer-id>
 ```
 
 Run the [explicit legacy migration](docs/shared_buyer_mode.md#deterministic-compatibility-and-migration)
-before starting controls. Start the worker manually when production Telegram control is intended:
+before starting Shared Buyer controls. With only `TELEGRAM_ALLOWED_USER_ID` and no
+migration receipt, controls and delivered keyboards retain the original single-user
+follow-up behavior; additional buyer settings are not required. Start the worker
+manually when production Telegram control is intended:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.telegram.control_runner

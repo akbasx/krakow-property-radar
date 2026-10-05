@@ -113,8 +113,14 @@ outbox retry/suppression, recommendation cooldowns and translation remain unchan
 
 Schema initialization adds the new tables using the existing `create_all` convention,
 but never assigns legacy data to a user. Run the explicit `buyer_decisions migrate`
-command before enabling shared controls or sending configured buyer keyboards. The
-worker fails before polling if the migration receipt is missing.
+command before enabling shared controls or sending configured buyer keyboards. Explicit
+Shared Buyer settings (plural allowed IDs, primary buyer, or labels) fail before polling
+or delivery if the migration receipt is missing. With only the legacy
+`TELEGRAM_ALLOWED_USER_ID` setting and no receipt, the worker and delivered keyboards
+retain the original single-user follow-up behavior, including global personal statuses
+and explicit forced reopening. They do not create personal decisions or migrate data.
+After the explicit migration, that same legacy setting uses the migrated personal
+decisions for its one buyer. Migration is never inferred from configuration alone.
 
 The data migration is one atomic transaction with a `shared_buyer_migration` receipt:
 
@@ -136,8 +142,9 @@ The data migration is one atomic transaction with a `shared_buyer_migration` rec
    reassign migrated data. After migration, legacy global personal writes fail even with
    `--force`; use a buyer identity. Ordinary workflow writes continue to work.
 
-Without migration, the old follow-up API retains legacy behavior for existing local
-tools; shared controls are gated. Do not roll back to an older writer after migration:
+Without migration, the old follow-up API and legacy-configured controls retain legacy
+behavior; explicitly configured shared controls are gated. Do not roll back to an older
+writer after migration:
 it does not understand the new personal tables and could recreate global rejection.
 
 ## Local interfaces and later production setup

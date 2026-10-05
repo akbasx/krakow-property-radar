@@ -8,7 +8,6 @@ from pathlib import Path
 from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
-from app.recommendations.decisions import BuyerDecisionService
 from app.recommendations.followup import BuyerFollowupService
 from app.telegram.client import TelegramClient
 from app.telegram.control import (
@@ -39,14 +38,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         initialize_database(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
-        BuyerDecisionService(factory, allowed_user_ids).require_ready()
         client = TelegramClient(settings)
         worker = TelegramControlWorker(
             client,
             TelegramControlService(
                 BuyerFollowupService(factory),
                 client,
-                allowed_user_ids=allowed_user_ids,
+                allowed_user_id=settings.allowed_user_id,
+                allowed_user_ids=allowed_user_ids if settings.shared_mode_requested else (),
                 buyer_labels=dict(settings.buyer_labels),
             ),
             TelegramControlStateService(factory),

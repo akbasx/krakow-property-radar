@@ -72,12 +72,17 @@ class BuyerDecisionService:
         if not self.active_buyer_ids:
             raise ValueError("At least one active buyer is required.")
 
-    def require_ready(self) -> None:
+    def is_ready(self) -> bool:
+        """Read the explicit migration receipt without migrating legacy state."""
+
         with self.session_factory() as session:
-            if not inspect(session.get_bind()).has_table("shared_buyer_migration") or (
-                session.get(SharedBuyerMigration, 1) is None
-            ):
-                raise ValueError("Run the explicit shared-buyer legacy migration before controls.")
+            return inspect(session.get_bind()).has_table("shared_buyer_migration") and (
+                session.get(SharedBuyerMigration, 1) is not None
+            )
+
+    def require_ready(self) -> None:
+        if not self.is_ready():
+            raise ValueError("Run the explicit shared-buyer legacy migration before controls.")
 
     def get(self, listing_id: int) -> DecisionSnapshot:
         return self.get_many([listing_id])[listing_id]

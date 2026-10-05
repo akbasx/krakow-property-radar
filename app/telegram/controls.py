@@ -30,15 +30,23 @@ def followup_reply_markup(repository, listing_id: int) -> dict[str, object]:
     snapshot = BuyerFollowupService(repository.session_factory).get(listing_id)
     buyers = BuyerSettings.from_environment()
     decisions = None
+    legacy = False
     if buyers.allowed_user_ids:
         service = BuyerDecisionService(repository.session_factory, buyers.allowed_user_ids)
-        service.require_ready()
-        decisions = service.get(listing_id)
+        legacy = (
+            buyers.legacy_user_id is not None
+            and not buyers.shared_mode_requested
+            and not service.is_ready()
+        )
+        if not legacy:
+            service.require_ready()
+            decisions = service.get(listing_id)
     return build_followup_keyboard(
         snapshot.listing_id,
         snapshot.status,
         decisions=decisions,
         labels=dict(buyers.display_labels),
+        legacy=legacy,
     )
 
 
@@ -48,6 +56,7 @@ def build_followup_keyboard(
     *,
     decisions: DecisionSnapshot | None = None,
     labels: Mapping[int, str] | None = None,
+    legacy: bool = False,
 ) -> dict[str, object]:
     """Return compact controls that resolve physical candidates server-side.
 
@@ -67,11 +76,12 @@ def build_followup_keyboard(
         )
     transitions = allowed_followup_transitions(status)
     # Personal choices stay available regardless of shared workflow or anyone's rejection.
-    transitions = transitions | {
-        FollowupStatus.NEEDS_INFO,
-        FollowupStatus.FAVORITE,
-        FollowupStatus.REJECTED,
-    }
+    if not legacy:
+        transitions = transitions | {
+            FollowupStatus.NEEDS_INFO,
+            FollowupStatus.FAVORITE,
+            FollowupStatus.REJECTED,
+        }
     _append_row(
         rows,
         (
