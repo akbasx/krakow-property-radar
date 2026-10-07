@@ -370,7 +370,18 @@ def authorized_diff(before_rows, after_rows, entries, derived):
     return diff
 
 
-def correction_engine(path, entries, derived, baseline, expected=None, fault=lambda _: None):
+def correction_engine(
+    path,
+    entries,
+    derived,
+    baseline,
+    expected=None,
+    fault=lambda _: None,
+    *,
+    validator=validate_rule,
+    revalidator=None,
+    required_change_count=None,
+):
     """One guarded transaction, including exhaustive audit before COMMIT."""
     connection = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True, timeout=0)
     connection.row_factory = sqlite3.Row
@@ -380,6 +391,8 @@ def correction_engine(path, entries, derived, baseline, expected=None, fault=lam
         before = snapshot(connection)
         if before != baseline:
             raise Stop("Database changed before correction transaction")
+        if revalidator is not None:
+            revalidator(connection)
         old_rows = {r["id"]: r for r in rows(connection, "listings")}
         manual = overrides(connection)
         affected = {e["listing_id"] for e in entries if e["disposition"] == "APPLY"}
@@ -388,7 +401,7 @@ def correction_engine(path, entries, derived, baseline, expected=None, fault=lam
         for entry in entries:
             if entry["disposition"] != "APPLY":
                 continue
-            validate_rule(entry)
+            validator(entry)
             row = old_rows.get(entry["listing_id"])
             if (
                 not row
@@ -428,6 +441,10 @@ def correction_engine(path, entries, derived, baseline, expected=None, fault=lam
         after = snapshot(connection)
         new_rows = {r["id"]: r for r in rows(connection, "listings")}
         diff = authorized_diff(old_rows, new_rows, entries, derived)
+        if required_change_count is not None:
+            direct = {(e["listing_id"], e["field"]) for e in entries}
+            if sum((d["listing_id"], d["field"]) in direct for d in diff) != required_change_count:
+                raise Stop("Enrichment change count mismatch; entire transaction rolled back")
         unchanged = (
             before["counts"] == after["counts"]
             and before["source_counts"] == after["source_counts"]
@@ -473,7 +490,7 @@ def backup(source, target, *, monotonic=time.monotonic):
     return {"path": str(target), "sha256": file_hash(target), "snapshot": verified}
 
 
-def derived_state(connection, entries, profile_path, scored_at):
+def derived_state(connection, entries, profile_path, scored_at, *, score_fields=None):
     """Pure existing scorers, only affected IDs; no repository/ingestion/delivery call."""
     from app.config_loader import load_search_profile
     from app.database.conversion import record_to_listing
@@ -488,10 +505,11 @@ def derived_state(connection, entries, profile_path, scored_at):
     buyer = BuyerAssessmentService(profile)
     changes = {}
     score_ids = set()
+    score_fields = {"price_pln", "condition"} if score_fields is None else score_fields
     for entry in entries:
         if entry["disposition"] == "APPLY":
             changes.setdefault(entry["listing_id"], {})[entry["field"]] = entry["new"]
-            if entry["field"] in {"price_pln", "condition"}:
+            if entry["field"] in score_fields:
                 score_ids.add(entry["listing_id"])
     manual = overrides(connection)
     updates, diagnostics = [], []

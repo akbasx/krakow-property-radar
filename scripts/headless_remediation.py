@@ -318,8 +318,15 @@ class Runner:
         fault=lambda _: None,
         health_seconds=60,
         sleep=time.sleep,
+        plan_loader=load_plan,
+        reporter=None,
+        engine=data,
+        phases=PHASES,
     ):
-        self.audit, self.plan, self.state = load_plan(manifest)
+        self.engine, self.phases = engine, phases
+        self.applied_phase = phases[PHASES.index("CORRECTIONS_APPLIED")]
+        self.reporter = reporter or report
+        self.audit, self.plan, self.state = plan_loader(manifest)
         self.root = trusted_path(self.plan["production_root"])
         self.database = trusted_path(self.plan["database"])
         if self.database != self.root / "data/property_radar.db" or (
@@ -345,7 +352,7 @@ class Runner:
     def save(self):
         self.state["updated_at"] = utc()
         seal(self.audit / "state.json", self.state)
-        report(self.audit)
+        self.reporter(self.audit)
 
     def phase(self, phase, **values):
         self.state.update(phase=phase, completed_phase=phase, last_stop=None, **values)
@@ -420,7 +427,7 @@ class Runner:
             data.shared_inactive(connection)
             if current["schema_hash"] != self.plan["baseline"]["schema_hash"]:
                 raise data.Stop("Production schema changed")
-            checked = data.revalidate(connection, self.plan["entries"], self.plan["evidence_paths"])
+            checked = self.fresh_entries(connection, current)
         self.artifact("fresh-preflight", {"baseline": current, "entries": checked})
         result = self.inspect()
         if new_operation and (
@@ -430,6 +437,9 @@ class Runner:
         ):
             raise data.Stop("Existing maintenance operation conflicts; inspect exact session")
         return result
+
+    def fresh_entries(self, connection, current):
+        return self.engine.revalidate(connection, self.plan["entries"], self.plan["evidence_paths"])
 
     def backup_verified(self):
         info = self.read_artifact("backup")
@@ -460,7 +470,9 @@ class Runner:
             journal = sessions.SessionStore(self.root).archived(session_id)
             if journal["phase"] not in {"released", "closed"}:
                 raise data.Stop("Session cannot be reconciled")
-            if PHASES.index(self.state["completed_phase"]) < PHASES.index("POST_AUDIT_PASSED"):
+            if self.phases.index(self.state["completed_phase"]) < self.phases.index(
+                "POST_AUDIT_PASSED"
+            ):
                 raise data.Stop(
                     "Barrier released before proven post-audit; operator review required"
                 )
@@ -486,15 +498,15 @@ class Runner:
             result = self.preflight(new_operation=self.state["session_id"] is None)
             if resume:
                 self.reconcile_session(result)
-            index = PHASES.index(self.state["completed_phase"])
-            if index >= PHASES.index("EXIT_COMPLETED"):
+            index = self.phases.index(self.state["completed_phase"])
+            if index >= self.phases.index("EXIT_COMPLETED"):
                 journal = sessions.SessionStore(self.root).archived(self.state["session_id"])
                 if result.get("barrier_active") or not sessions.runtime_restored(result, journal):
                     raise data.Stop("Current restored task/process policy is no longer healthy")
                 self.health_sample()
-            if index < PHASES.index("PLAN_VALIDATED"):
+            if index < self.phases.index("PLAN_VALIDATED"):
                 self.phase("PLAN_VALIDATED")
-            if index < PHASES.index("MAINTENANCE_ENTERED"):
+            if index < self.phases.index("MAINTENANCE_ENTERED"):
                 if self.state["session_id"]:
                     result, code = self.maintenance.call(
                         "recover", execute=True, session_id=self.state["session_id"]
@@ -517,11 +529,11 @@ class Runner:
                         "Maintenance entry blocked; inspect/recover exact session; no DB writes"
                     )
                 self.phase("MAINTENANCE_ENTERED")
-            if index < PHASES.index("EXIT_PENDING"):
+            if index < self.phases.index("EXIT_PENDING"):
                 self.safe()
-            if index < PHASES.index("SAFE_VERIFIED"):
+            if index < self.phases.index("SAFE_VERIFIED"):
                 self.phase("SAFE_VERIFIED", safe_achieved=True)
-            if index < PHASES.index("BACKUP_VERIFIED"):
+            if index < self.phases.index("BACKUP_VERIFIED"):
                 target = self.audit / "production-backup.db"
                 if "backup" in self.state["artifacts"]:
                     info = self.backup_verified()
@@ -540,15 +552,15 @@ class Runner:
                     self.artifact("backup", info)
                 self.phase("BACKUP_VERIFIED")
             info = self.backup_verified()
-            if index < PHASES.index("FROZEN_MANIFEST_VERIFIED"):
+            if index < self.phases.index("FROZEN_MANIFEST_VERIFIED"):
                 self.safe()
                 with data.readonly(self.database) as connection:
                     if data.snapshot(connection) != info["snapshot"]:
                         raise data.Stop("Frozen database differs from verified backup")
-                    entries = data.revalidate(
+                    entries = self.engine.revalidate(
                         connection, self.plan["entries"], self.plan["evidence_paths"]
                     )
-                    derived, diagnostic = data.derived_state(
+                    derived, diagnostic = self.engine.derived_state(
                         connection,
                         entries,
                         self.root / "config/search_profile.yaml",
@@ -560,39 +572,38 @@ class Runner:
                 )
                 self.phase("FROZEN_MANIFEST_VERIFIED")
             final = self.read_artifact("final-manifest")
-            if index < PHASES.index("REHEARSAL_PASSED"):
+            if index < self.phases.index("REHEARSAL_PASSED"):
                 # A fresh disposable name avoids treating a crashed rehearsal as proof.
                 copy = self.audit / ("rehearsal-" + uuid.uuid4().hex + ".db")
                 data.backup(self.audit / "production-backup.db", copy)
-                rehearsal = data.correction_engine(
+                rehearsal = self.engine.correction_engine(
                     copy, final["entries"], final["derived"], info["snapshot"]
                 )
                 self.artifact("rehearsal", rehearsal)
                 self.phase("REHEARSAL_PASSED")
             expected = self.read_artifact("rehearsal")["snapshot"]
-            if index < PHASES.index("CORRECTIONS_APPLIED"):
+            if index < self.phases.index(self.applied_phase):
                 self.safe()
-                # Revalidate local evidence immediately before the transaction too.
-                with data.readonly(self.database) as connection:
-                    checked = data.revalidate(
-                        connection, final["entries"], self.plan["evidence_paths"]
-                    )
                 current = data.capture(self.database)
                 if (
-                    index >= PHASES.index("TRANSACTION_PENDING")
+                    index >= self.phases.index("TRANSACTION_PENDING")
                     and current == expected
                     and expected != info["snapshot"]
                 ):
                     self.phase(
-                        "CORRECTIONS_APPLIED", transaction_committed=True, commit_reconciled=True
+                        self.applied_phase, transaction_committed=True, commit_reconciled=True
                     )
                 elif current == info["snapshot"]:
+                    with data.readonly(self.database) as connection:
+                        checked = self.engine.revalidate(
+                            connection, final["entries"], self.plan["evidence_paths"]
+                        )
                     if checked != final["entries"]:
                         raise data.Stop(
                             "Frozen evidence changed after rehearsal; stop before write"
                         )
                     self.phase("TRANSACTION_PENDING")
-                    data.correction_engine(
+                    self.engine.correction_engine(
                         self.database,
                         final["entries"],
                         final["derived"],
@@ -600,23 +611,23 @@ class Runner:
                         expected,
                         self.fault,
                     )
-                    self.phase("CORRECTIONS_APPLIED", transaction_committed=True)
+                    self.phase(self.applied_phase, transaction_committed=True)
                 else:
                     raise data.Stop(
                         "Transaction state uncertain; keep maintenance and inspect evidence"
                     )
-            if index < PHASES.index("POST_AUDIT_PASSED"):
+            if index < self.phases.index("POST_AUDIT_PASSED"):
                 self.safe()
                 post = data.capture(self.database)
                 self.artifact("post-audit", post)
                 if post != expected:
                     raise data.Stop("Post-write audit mismatch; do not restart production")
                 self.phase("POST_AUDIT_PASSED")
-            if index < PHASES.index("EXIT_COMPLETED"):
-                if index >= PHASES.index("EXIT_PENDING") and result.get("barrier_active"):
+            if index < self.phases.index("EXIT_COMPLETED"):
+                if index >= self.phases.index("EXIT_PENDING") and result.get("barrier_active"):
                     if not result.get("quiesced") or data.capture(self.database) != expected:
                         raise data.Stop("Interrupted exit database/quiescence verification failed")
-                if index < PHASES.index("EXIT_PENDING"):
+                if index < self.phases.index("EXIT_PENDING"):
                     self.safe()
                     if data.capture(self.database) != expected:
                         raise data.Stop("Database changed after post-audit; no exit")
@@ -639,13 +650,13 @@ class Runner:
                 }:
                     raise data.Stop("Exit/restart not verified; resume exact exit journal")
                 self.phase("EXIT_COMPLETED")
-            if index < PHASES.index("HEALTH_VERIFIED"):
+            if index < self.phases.index("HEALTH_VERIFIED"):
                 self.observe_health()
                 self.phase("HEALTH_VERIFIED")
             self.phase("COMPLETE")
         except Exception as error:
             phase = self.state["completed_phase"]
-            postwrite = PHASES.index(phase) >= PHASES.index("TRANSACTION_PENDING")
+            postwrite = self.phases.index(phase) >= self.phases.index("TRANSACTION_PENDING")
             self.state["phase"] = "POST_WRITE_ATTENTION_REQUIRED" if postwrite else "SAFE_STOP"
             self.state["last_stop"] = (
                 str(error)
@@ -749,9 +760,16 @@ class Runner:
             self.artifact("health-observations", observations)
 
 
-def report(audit):
+def report(
+    audit,
+    *,
+    loader=load_plan,
+    phases=PHASES,
+    title="Headless remediation operation",
+    scope_note=None,
+):
     audit = trusted_path(audit)
-    _, plan_value, state = load_plan(audit / "manifest.json")
+    _, plan_value, state = loader(audit / "manifest.json")
     summary = {
         "operation_id": state["operation_id"],
         "phase": state["phase"],
@@ -761,13 +779,13 @@ def report(audit):
         "backup_recorded": "backup" in state["artifacts"],
         "rehearsal_passed": "rehearsal" in state["artifacts"],
         "transaction_committed": state["transaction_committed"],
-        "post_audit_passed": PHASES.index(state["completed_phase"])
-        >= PHASES.index("POST_AUDIT_PASSED"),
-        "exit_completed": PHASES.index(state["completed_phase"]) >= PHASES.index("EXIT_COMPLETED"),
+        "post_audit_passed": phases.index(state["completed_phase"])
+        >= phases.index("POST_AUDIT_PASSED"),
+        "exit_completed": phases.index(state["completed_phase"]) >= phases.index("EXIT_COMPLETED"),
         "last_stop": state["last_stop"],
     }
     lines = [
-        "# Headless remediation operation",
+        "# " + title,
         "",
         "```json",
         json.dumps(summary, indent=2),
@@ -921,8 +939,11 @@ def report(audit):
         )
     lines += [
         "",
-        "Street/location: zero corrections. No identity migration, enrichment, "
-        "delivery, Shared Buyer activation or Daily Top Picks enablement is authorized.",
+        scope_note
+        or (
+            "Street/location: zero corrections. No identity migration, enrichment, "
+            "delivery, Shared Buyer activation or Daily Top Picks enablement is authorized."
+        ),
         "",
         "Immutable plan receipt and checksummed state/artifacts protect against accidental edits, "
         "not malicious local administrator access. Inspect backup, rehearsal, post-audit, "
