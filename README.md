@@ -4,6 +4,10 @@ A local Python project for monitoring property listings from Polish real-estate 
 
 ## Current status
 
+Missing facts can be reviewed offline with the explicit-database, read-only
+[enrichment readiness command](docs/enrichment_readiness.md). It reports evidence
+and conflicts for parking, construction year and condition without applying facts.
+
 Telegram V2 preparation has a read-only, explicit-database preview and a future
 launch runbook in [Telegram V2 launch readiness](docs/telegram_v2_launch_readiness.md).
 The preview cannot send messages, delete history, or launch V2.
