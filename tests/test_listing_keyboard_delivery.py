@@ -59,6 +59,7 @@ def test_manual_listing_send_resolves_source_identity_and_attaches_all_controls(
         "❓ Need info": "fu:1:NEEDS_INFO",
         "☎️ Contacted": "fu:1:CONTACTED",
         "📅 Book viewing": "fu:1:VIEWING",
+        "👀 Viewed": "fu:1:VIEWED",
         "⭐ Interested": "fu:1:FAVORITE",
         "🚫 Reject": "fu:1:REJECTED",
     }

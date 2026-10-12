@@ -95,21 +95,17 @@ def build_followup_keyboard(
         rows,
         (
             ("📅 Book viewing", "VIEWING", FollowupStatus.VIEWING_BOOKED),
-            ("⭐ Interested", "FAVORITE", FollowupStatus.FAVORITE),
+            ("👀 Viewed", "VIEWED", FollowupStatus.VIEWED),
         ),
         listing_id,
         transitions,
     )
-    if status in {FollowupStatus.VIEWING_BOOKED, FollowupStatus.FAVORITE}:
-        _append_row(
-            rows,
-            (("🏠 Visited", "VIEWED", FollowupStatus.VIEWED),),
-            listing_id,
-            transitions,
-        )
     _append_row(
         rows,
-        (("🚫 Reject", "REJECTED", FollowupStatus.REJECTED),),
+        (
+            ("⭐ Interested", "FAVORITE", FollowupStatus.FAVORITE),
+            ("🚫 Reject", "REJECTED", FollowupStatus.REJECTED),
+        ),
         listing_id,
         transitions,
     )

@@ -31,7 +31,7 @@ from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.recommendations.viewing import BuyerViewingEvaluationService, OverallImpression
 from app.telegram.client import TelegramClient
 from app.telegram.control import TelegramControlService
-from app.telegram.controls import followup_reply_markup
+from app.telegram.controls import build_followup_keyboard, followup_reply_markup
 from app.telegram.settings import BuyerSettings, TelegramConfigurationError, TelegramSettings
 from tests.test_telegram_controls import FakeControlApi, callback, seed
 
@@ -195,7 +195,9 @@ def test_unauthorized_and_malformed_user_cannot_mutate_or_read(database):
     decisions, followups, api, controls = services(database)
     listing_id = database[4][0]
     for buyer in (999, None, True, str(A)):
-        for action in ("FAVORITE", "REJECTED", "CONTACTED", "STATUS"):
+        for action in (
+            "FAVORITE", "REJECTED", "NEEDS_INFO", "CONTACTED", "VIEWING", "VIEWED", "STATUS",
+        ):
             controls.process_update(callback(1, listing_id, action, user_id=buyer))
         controls.process_update(command(buyer, f"/viewed {listing_id}"))
         controls.process_update(command(buyer, "/shared"))
@@ -205,6 +207,110 @@ def test_unauthorized_and_malformed_user_cannot_mutate_or_read(database):
     assert not api.replies and not api.refreshes
     with pytest.raises(ValueError, match="not active"):
         decisions.set_decision(listing_id, 999, BuyerDecision.INTERESTED)
+
+
+@pytest.mark.parametrize("status", [
+    FollowupStatus.NEW, FollowupStatus.CONTACTED,
+    FollowupStatus.VIEWING_BOOKED, FollowupStatus.VIEWED,
+])
+def test_partner_keyboard_keeps_personal_actions_and_valid_shared_actions(database, status):
+    decisions, _, _, _ = services(database)
+    listing_id = database[4][0]
+    decisions.set_decision(listing_id, A, BuyerDecision.INTERESTED)
+    snapshot = decisions.set_decision(listing_id, B, BuyerDecision.NEEDS_INFO)
+    keyboard = build_followup_keyboard(
+        listing_id, status, decisions=snapshot, labels={A: "Samet", B: "Partner"},
+    )
+    rows = [[button["text"] for button in row] for row in keyboard["inline_keyboard"]
+            if any(not button["callback_data"].endswith(":STATUS") for button in row)]
+    assert rows[-1] == ["⭐ Interested", "🚫 Reject"]
+    assert rows[0][0] == "❓ Need info"
+    if status is FollowupStatus.NEW:
+        assert rows == [
+            ["❓ Need info", "☎️ Contacted"],
+            ["📅 Book viewing", "👀 Viewed"],
+            ["⭐ Interested", "🚫 Reject"],
+        ]
+    if status in {FollowupStatus.NEW, FollowupStatus.CONTACTED, FollowupStatus.VIEWING_BOOKED}:
+        assert any("👀 Viewed" in row for row in rows)
+    else:
+        assert rows == [["❓ Need info"], ["⭐ Interested", "🚫 Reject"]]
+    assert "Samet: Interested" in str(keyboard)
+    assert "Partner: Need info" in str(keyboard)
+    assert all(len(button["callback_data"].encode("utf-8")) <= 64
+               for row in keyboard["inline_keyboard"] for button in row)
+
+
+@pytest.mark.parametrize("actor", [A, B])
+@pytest.mark.parametrize("contacted", [False, True])
+def test_either_buyer_can_mark_viewed_directly_and_repeat_without_changing_choices(
+    database, actor, contacted,
+):
+    decisions, followups, _, controls = services(database)
+    listing_id = database[4][0]
+    decisions.set_decision(listing_id, A, BuyerDecision.INTERESTED)
+    decisions.set_decision(listing_id, B, BuyerDecision.REJECTED)
+    personal_before = decisions.get(listing_id)
+    if contacted:
+        controls.process_update(callback(1, listing_id, "CONTACTED", user_id=actor))
+    controls.process_update(callback(2, listing_id, "VIEWED", user_id=actor))
+    first = followups.get(listing_id)
+    assert first.status is FollowupStatus.VIEWED
+    controls.process_update(callback(3, listing_id, "VIEWED", user_id=actor))
+    assert followups.get(listing_id) == first
+    assert decisions.get(listing_id) == personal_before
+
+
+def test_all_partner_actions_and_notes_preserve_listing_scoring_and_enrichment(database):
+    decisions, followups, _, controls = services(database)
+    factory, listing_id = database[2], database[4][0]
+    with factory.begin() as session:
+        record = session.get(ListingRecord, listing_id)
+        record.has_parking = True
+        record.construction_year = 2024
+        record.condition = "modern"
+        record.opportunity_score = 77
+        record.opportunity_tier = "WORTH_REVIEWING"
+        record.is_shortlisted = True
+        record.scoring_reasons = '["verified parking"]'
+        record.scoring_cautions = '[]'
+        record.opportunity_scored_at = NOW
+    preserved_tables = (
+        "listings", "listing_identity_aliases", "manual_listing_enrichments",
+        "price_history", "notification_outbox", "recommendations",
+        "property_clusters", "property_cluster_members", "shared_buyer_migration",
+    )
+
+    def preserved_state():
+        with factory() as session:
+            return {table: session.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()
+                    for table in preserved_tables}
+
+    before = preserved_state()
+    controls.process_update(callback(1, listing_id, "FAVORITE", user_id=A))
+    controls.process_update(callback(2, listing_id, "REJECTED", user_id=B))
+    controls.process_update(callback(3, listing_id, "NEEDS_INFO", user_id=B))
+    controls.process_update(callback(4, listing_id, "CONTACTED", user_id=B))
+    contacted = followups.get(listing_id)
+    controls.process_update(callback(5, listing_id, "CONTACTED", user_id=A))
+    assert followups.get(listing_id) == contacted
+    controls.process_update(callback(6, listing_id, "VIEWING", user_id=A))
+    assert followups.get(listing_id) == contacted
+    controls.process_update(command(B, f"/viewing {listing_id} 2026-10-20 17:00"))
+    booked = followups.get(listing_id)
+    controls.process_update(command(A, f"/viewing {listing_id} 2026-10-20 17:00"))
+    assert followups.get(listing_id) == booked
+    controls.process_update(callback(7, listing_id, "VIEWED", user_id=A))
+    viewed = followups.get(listing_id)
+    controls.process_update(command(B, f"/viewed {listing_id}"))
+    assert followups.get(listing_id) == viewed
+    followups.add_note(listing_id, "Shared parking question")
+    assert followups.get(listing_id).notes == ("Shared parking question",)
+    assert decisions.get(listing_id).decision_for(A) is BuyerDecision.INTERESTED
+    assert decisions.get(listing_id).decision_for(B) is BuyerDecision.NEEDS_INFO
+    assert preserved_state() == before
+    with factory() as session:
+        assert session.execute(text("PRAGMA foreign_key_check")).all() == []
 
 
 def test_shortlist_commands_present_current_users_list_and_shared_state(database):

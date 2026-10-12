@@ -149,6 +149,8 @@ class BuyerFollowupService:
             target = _resolve_target(session, listing_id)
             record = _find_followup(session, target)
             current = FollowupStatus.NEW if record is None else FollowupStatus(record.status)
+            if record is not None and status is current:
+                return _snapshot(session, record, target)
             if status is not current and not force and status not in _TRANSITIONS[current]:
                 raise ValueError(
                     f"Invalid transition: {current.value} -> {status.value}. "
@@ -214,8 +216,10 @@ class BuyerFollowupService:
         with self.session_factory.begin() as session:
             record = session.get(BuyerPropertyFollowup, snapshot.id)
             assert record is not None
-            record.viewing_at = ensure_utc(viewing_at)
-            record.updated_at = timestamp
+            appointment = ensure_utc(viewing_at)
+            if record.viewing_at is None or ensure_utc(record.viewing_at) != appointment:
+                record.viewing_at = appointment
+                record.updated_at = timestamp
             target = _target_from_record(record)
             return _snapshot(session, record, target)
 

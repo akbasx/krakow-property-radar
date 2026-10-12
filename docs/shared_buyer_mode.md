@@ -83,6 +83,21 @@ are present, the legacy ID must be included in the plural list. For a plural lis
 one member, that member is the primary fallback; a larger list never guesses a primary.
 An explicit primary must be allowed. Invalid settings fail closed without logging values.
 
+The NEW property keyboard has three compact action rows below its state summary:
+`❓ Need info | ☎️ Contacted`, `📅 Book viewing | 👀 Viewed`, and
+`⭐ Interested | 🚫 Reject`. Household actions follow the existing valid transitions;
+Viewed is available directly from NEW or CONTACTED because the workflow deliberately
+supports recording actions after the fact. Personal buttons remain available at every
+household stage. Callback strings stay compatible with previously delivered cards.
+Repeating a household state or the same appointment preserves its timestamps and rows,
+just as repeating a personal decision does. A different appointment still reschedules it.
+
+Activation requires trusted explicit primary and partner Telegram user IDs. If the
+partner is absent, code can be deployed with legacy configuration retained; do not run
+the migration or invent an ID. Existing buyer tables already support activation.
+Inspect legacy follow-ups as well as `buyer_decisions`: an empty decisions table does
+not mean that legacy personal statuses or favorite/rejection timestamps are empty.
+
 All message commands and callbacks authorize the acting Telegram `from.id` against
 the allowed set. Callback strings retain the bounded `fu:<listing-id>:<action>` format;
 they never carry the acting identity, which comes from Telegram. Personal buttons stay

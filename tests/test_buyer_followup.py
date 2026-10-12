@@ -1,6 +1,6 @@
 """Persistent buyer follow-up is local, explicit, and separate from scoring."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -69,6 +69,34 @@ def test_notes_append_exactly_and_viewing_datetime_persists(tmp_path: Path) -> N
     assert booked.status is FollowupStatus.VIEWING_BOOKED
     assert booked.viewing_at == datetime(2026, 9, 21, 18, 30, tzinfo=UTC)
     assert booked.notes == ("Parking included in price.", "Viewing booked Saturday 12:00.")
+    engine.dispose()
+
+
+@pytest.mark.parametrize("status", [FollowupStatus.CONTACTED, FollowupStatus.VIEWED])
+def test_repeating_household_state_preserves_timestamps(tmp_path: Path, status) -> None:
+    engine, _, repository, service = make_service(tmp_path)
+    listing_id = seed(repository)
+    now = datetime(2026, 10, 12, 12, tzinfo=UTC)
+    original = service.set_status(listing_id, status, now=now)
+    assert service.set_status(listing_id, status, now=now + timedelta(days=1)) == original
+    engine.dispose()
+
+
+def test_repeated_appointment_is_unchanged_but_new_time_reschedules(tmp_path: Path) -> None:
+    engine, _, repository, service = make_service(tmp_path)
+    listing_id = seed(repository)
+    now = datetime(2026, 10, 12, 12, tzinfo=UTC)
+    appointment = now + timedelta(days=1)
+    original = service.book_viewing(listing_id, appointment, now=now)
+    same_local_time = appointment.astimezone(timezone(timedelta(hours=2)))
+    repeated = service.book_viewing(listing_id, same_local_time, now=now + timedelta(hours=1))
+    assert repeated == original
+    changed = service.book_viewing(
+        listing_id, appointment + timedelta(hours=1), now=now + timedelta(hours=2),
+    )
+    assert changed.viewing_at == appointment + timedelta(hours=1)
+    assert changed.updated_at == now + timedelta(hours=2)
+    assert changed.id == original.id
     engine.dispose()
 
 
