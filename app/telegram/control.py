@@ -73,6 +73,7 @@ class TelegramControlService:
         allowed_user_id: int | None = None,
         allowed_user_ids: Sequence[int] = (),
         buyer_labels: Mapping[int, str] | None = None,
+        top20=None,
     ) -> None:
         self._followups = followups
         self._api = api
@@ -88,6 +89,7 @@ class TelegramControlService:
         else:
             decisions.require_ready()
         self._buyer_labels = dict(buyer_labels or {})
+        self._top20 = top20
 
     def process_update(self, update: object) -> None:
         """Process one structurally valid update; malformed input is intentionally inert."""
@@ -110,6 +112,19 @@ class TelegramControlService:
         if user_id not in self._allowed_user_ids:
             self._answer(callback_id, "Not authorized.")
             LOGGER.warning("Unauthorized Telegram follow-up callback ignored.")
+            return
+        from app.telegram.top20 import parse_navigation
+        navigation = parse_navigation(callback.get("data"))
+        if navigation is not None and self._top20 is not None:
+            chat_id = _nested_int(callback, "message", "chat", "id")
+            message_id = _nested_int(callback, "message", "message_id")
+            self._answer(callback_id, "Opening Top 20…")
+            if chat_id is not None and message_id is not None:
+                try:
+                    self._top20.edit(chat_id, message_id, *navigation)
+                except Exception as error:
+                    LOGGER.warning("Top 20 navigation failed (%s).", _safe_error(error))
+                    self._reply(chat_id, "This page is unavailable. Use /top20 for a fresh view.")
             return
         parsed = parse_followup_callback(callback.get("data"))
         if parsed is None:
@@ -173,6 +188,16 @@ class TelegramControlService:
             return
         parts = text.strip().split()
         command = parts[0].split("@", 1)[0] if parts else ""
+        if command == "/top20" and self._top20 is not None:
+            if len(parts) != 1:
+                self._reply(chat_id, "Use /top20 to open the current calibrated rankings.")
+                return
+            try:
+                self._top20.send(chat_id)
+            except Exception as error:
+                LOGGER.warning("Top 20 delivery failed (%s).", _safe_error(error))
+                self._reply(chat_id, "Top 20 is temporarily unavailable. Please try again.")
+            return
         if self._decisions is not None and command in {"/shortlist", "/shared", "/decisions"}:
             self._process_decision_command(chat_id, user_id, command, parts)
             return
@@ -265,6 +290,11 @@ class TelegramControlService:
         if chat_id is None or message_id is None:
             return
         try:
+            from app.telegram.top20 import page_context
+            context = page_context(callback.get("message"))
+            if context is not None and self._top20 is not None:
+                self._top20.edit(chat_id, message_id, *context)
+                return
             self._api.edit_message_reply_markup(
                 chat_id=chat_id,
                 message_id=message_id,

@@ -71,3 +71,4 @@ logs/
 .maintenance/
 
 data/*_alert.txt
+data/telegram_top20/

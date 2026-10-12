@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
+from app.recommendations.decisions import BuyerDecisionService
 from app.recommendations.followup import BuyerFollowupService
 from app.telegram.client import TelegramClient
 from app.telegram.control import (
@@ -16,6 +17,7 @@ from app.telegram.control import (
     TelegramControlWorker,
 )
 from app.telegram.settings import TelegramSettings
+from app.telegram.top20 import Top20Browser
 
 _DATABASE_PATH = Path("data/property_radar.db")
 
@@ -47,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_user_id=settings.allowed_user_id,
                 allowed_user_ids=allowed_user_ids if settings.shared_mode_requested else (),
                 buyer_labels=dict(settings.buyer_labels),
+                top20=Top20Browser(
+                    client, BuyerFollowupService(factory),
+                    BuyerDecisionService(factory, allowed_user_ids),
+                    labels=dict(settings.buyer_labels),
+                ),
             ),
             TelegramControlStateService(factory),
         )

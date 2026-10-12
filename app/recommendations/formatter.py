@@ -1,5 +1,6 @@
 """HTML-safe recommendation messages with factual scoring evidence."""
 
+import re
 from html import escape
 
 from app.analytics import relative_label_text
@@ -186,3 +187,97 @@ def _listing_link(url):
     if len(url) > 512:
         return "Listing link omitted (long tracking URL)"
     return f'<a href="{escape(url, quote=True)}">🔎 View listing</a>'
+
+
+def format_top20_candidate(candidate, *, rank, total, similar_offer_ids=()):
+    """Bounded V2 inventory card; presentation never changes candidate facts/scores."""
+    from app.normalize.parking import assess_parking
+
+    listing = candidate.listing
+    assessment = candidate.buyer_assessment
+    parking = assess_parking(listing)
+
+    def plain(value, limit=160):
+        value = " ".join(str(value).split())
+        encoded = value.encode("utf-16-le")
+        if len(encoded) > limit * 2:
+            value = encoded[:(limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
+        return escape(value)
+
+    location = ", ".join(p for p in (listing.district, listing.city) if p)
+    condition = assessment.detected_condition if assessment else listing.condition
+    parking_text = {True: "Yes", False: "No", None: "Unknown — verify"}[parking.available]
+    facts = [
+        f"Parking: {parking_text}",
+        f"Year: {listing.construction_year or 'Unknown'}",
+        f"Condition: {condition_label(condition)}",
+    ]
+    outdoor = [name for field, name in (
+        ("has_garden", "Garden"), ("has_terrace", "Terrace"), ("has_balcony", "Balcony")
+    ) if getattr(listing, field) is True]
+    facts.extend(outdoor)
+    cautions = []
+    if listing.city.casefold() not in {"kraków", "krakow"}:
+        cautions.append(f"Reported locality outside Kraków: {listing.city}; verify distance/value")
+    # Existing inventory-audit review bounds; disclosure only, never a score/filter change.
+    if listing.price_per_m2_pln < 3000 or listing.price_per_m2_pln > 40000:
+        cautions.append("Price/area outlier: verify full price and ownership scope")
+    if re.search(r"\budział(?:ów|u|y)?\b|\bTBS\b", listing.title + " " +
+                 (listing.description or ""), re.I):
+        cautions.append("Ownership scope review: share/TBS wording; verify what is being sold")
+    if parking.available is None:
+        cautions.append("Parking unknown; verify dedicated parking and its cost")
+    if condition is None or condition == "unknown":
+        cautions.append("Condition unknown; verify interior finish")
+    if condition == "developer_standard":
+        cautions.append("Developer standard: interior finishing required")
+    if listing.construction_year and listing.construction_year > listing.fetched_at.year:
+        cautions.append("Future advertised construction year; verify completion/handover")
+    if parking.extra_pln:
+        kind = "Mandatory" if parking.mandatory else "Optional" if parking.optional else "Extra"
+        cautions.append(
+            f"{kind} parking: +{parking.extra_pln:,} PLN; "
+            f"total with parking {parking.effective_price(listing):,} PLN"
+        )
+    cautions.extend(parking.cautions)
+    if candidate.possible_duplicate_ids:
+        cautions.append(
+            "Likely duplicate (not confirmed): DB "
+            + ", ".join(map(str, candidate.possible_duplicate_ids))
+        )
+    if similar_offer_ids:
+        cautions.append(
+            "Similar offer: DB " + ", ".join(map(str, similar_offer_ids))
+            + "; possible same unit — verify (not confirmed)"
+        )
+    if candidate.confirmed_cluster_size > 1:
+        cautions.append(
+            f"Confirmed duplicate representative ({candidate.confirmed_cluster_size} sources)"
+        )
+    if assessment:
+        cautions.extend(assessment.cautions)
+    cautions.extend(candidate.opportunity.cautions)
+    cautions = list(dict.fromkeys(cautions))
+    reasons = assessment.positives if assessment else candidate.opportunity.reasons
+    tier = assessment.recommendation_class.value.replace("_", " ") if assessment else "REVIEW"
+    score = assessment.ranking_score if assessment else candidate.opportunity.score
+    lines = [
+        f"<b>TOP {total} · #{rank}/{total}</b>",
+        f"<b>{tier} · {score}/100</b>",
+        f"{listing.property_type.value.title()} · {plain(location, 100)}",
+        plain(listing.title, 120),
+        f"<b>{listing.price_pln:,} PLN</b> · {listing.area_m2:g} m² · "
+        f"{listing.price_per_m2_pln:,.0f} PLN/m² · {listing.rooms} rooms",
+        " · ".join(facts),
+        "WHY IT FITS\n" + "\n".join(f"• {plain(reason, 120)}" for reason in reasons[:4]),
+    ]
+    if cautions:
+        lines.append("CHECK\n" + "\n".join(f"• {plain(caution, 160)}" for caution in cautions[:10]))
+        if len(cautions) > 10:
+            lines.append(f"{len(cautions) - 10} further uncertainties; check the full listing.")
+    lines.extend([
+        f"Seen {candidate.last_seen.date()} · availability unverified",
+        listing_link(listing.url),
+        f"{plain(source_label(listing.source), 50)} · DB {candidate.database_id}",
+    ])
+    return "\n\n".join(lines)

@@ -635,6 +635,12 @@ worker persists its last processed Telegram update ID in SQLite, making restart/
 safe. Do not run another `getUpdates` diagnostic or worker while this worker is active:
 Telegram long polling must have one consumer.
 
+Send `/top20` to browse the current calibrated recommendations in one editable
+message. Previous / Next navigate; Refresh reads current buyer and household state.
+The three action rows retain independent personal choices and shared household
+progress. [Telegram V2 usage and delivery](docs/telegram_v2.md) explains the cards,
+snapshots and offline report command. Daily Top Picks can remain disabled.
+
 The Viewing button never invents an appointment. Send the explicit command in the
 authorized chat instead:
 

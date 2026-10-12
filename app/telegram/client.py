@@ -55,6 +55,30 @@ class TelegramClient:
 
         self._post("sendMessage", {"chat_id": chat_id, "text": text})
 
+    def send_card(self, chat_id, text, *, reply_markup):
+        """Send one intentional HTML browsing card and retain its Telegram identity."""
+        body = self._post("sendMessage", {
+            "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True}, "reply_markup": reply_markup,
+        })
+        result = body.get("result")
+        if not isinstance(result, dict) or type(result.get("message_id")) is not int:
+            raise TelegramDeliveryError("Telegram returned an invalid card receipt.")
+        return result
+
+    def edit_message_text(self, *, chat_id, message_id, text, reply_markup):
+        """Navigate/refresh one HTML card, without sending additional messages."""
+        try:
+            return self._post("editMessageText", {
+                "chat_id": chat_id, "message_id": message_id, "text": text,
+                "parse_mode": "HTML", "link_preview_options": {"is_disabled": True},
+                "reply_markup": reply_markup,
+            }).get("result")
+        except TelegramDeliveryError as error:
+            if "message is not modified" not in str(error).lower():
+                raise
+            return None
+
     def get_updates(self, *, offset: int, timeout: int) -> list[dict[str, object]]:
         """Long-poll for inbound updates without exposing the request URL in errors."""
 
