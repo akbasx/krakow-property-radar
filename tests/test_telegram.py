@@ -419,7 +419,7 @@ def test_match_message_has_no_review_section(
     assert "Review reasons" not in message
 
 
-def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
+def test_formatter_uses_buyer_fit_not_opportunity_tier_when_condition_unknown(
     listing_factory: Callable[..., PropertyListing],
 ) -> None:
     opportunity = OpportunityScore(
@@ -431,7 +431,7 @@ def test_formatter_adds_shortlist_badge_and_three_factual_reasons(
     message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=opportunity)
     )
-    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in message
+    assert "🏠 NEW · WORTH REVIEWING · 60/100" in message
     assert "84/100" not in message
     assert "WHY IT FITS" in message
     assert "Condition unknown" in message
@@ -503,18 +503,18 @@ def test_formatter_shows_low_priority_buyer_fit_for_major_work(
     assert "Buyer fit:" not in message
 
 
-def test_formatter_adds_worth_reviewing_but_no_badge_below_threshold(
+def test_formatter_shows_same_reviewable_buyer_fit_across_opportunity_bands(
     listing_factory: Callable[..., PropertyListing],
 ) -> None:
     worth = OpportunityScore(72, OpportunityTier.WORTH_REVIEWING, ["Parking confirmed"], [])
     normal = OpportunityScore(64, OpportunityTier.NORMAL, ["Parking confirmed"], [])
-    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in TelegramMessageFormatter().format(
+    assert "🏠 NEW · WORTH REVIEWING · 60/100" in TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=worth)
     )
     normal_message = TelegramMessageFormatter().format(
         monitoring_result(listing_factory(), opportunity=normal)
     )
-    assert "🏠 NEW · STRONG CANDIDATE · 95/100" in normal_message
+    assert "🏠 NEW · WORTH REVIEWING · 60/100" in normal_message
     assert "Opportunity score" not in normal_message
 
 
@@ -1096,7 +1096,7 @@ def test_persisted_preview_uses_effective_manual_facts(
     preview_main(["--persisted", "--listing-id", str(listing_id)])
 
     output = capsys.readouterr().out
-    assert "🏠 STRONG CANDIDATE" in output
+    assert "🏠 WORTH REVIEWING" in output
     assert "🏗️ Developer standard" in output
     assert "🌿 Garden ✅" in output
     assert "🌇 Balcony ✅" in output
@@ -1164,7 +1164,7 @@ def test_send_test_sends_one_non_actionable_persisted_message_without_db_mutatio
 
     assert len(sent) == 1
     message, reply_markup = sent[0]
-    assert message.startswith("[TEST MESSAGE]\n🏠 STRONG CANDIDATE")
+    assert message.startswith("[TEST MESSAGE]\n🏠 WORTH REVIEWING")
     assert "NEW" not in message.splitlines()[0]
     assert "PRICE DROP" not in message
     assert reply_markup is None  # Test buttons must not mutate actual buyer follow-up state.

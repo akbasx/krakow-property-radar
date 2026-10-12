@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from math import exp
 
 from app.analytics import ListingMarketContext
 from app.analytics.market_benchmark import EvidenceQuality, RelativeLabel
@@ -10,10 +11,12 @@ from app.location_classification import (
     BuyerLocationClass,
     LocationClassification,
     classify_buyer_location,
+    preferred_area_bonus,
 )
 from app.models.property_listing import PropertyCondition, PropertyListing
 from app.models.search_profile import SearchProfile
 from app.normalize import effective_property_condition
+from app.normalize.parking import assess_parking
 from app.scoring.opportunity import OpportunityScore
 
 
@@ -99,6 +102,15 @@ class BuyerAssessmentService:
         recommendation_class = self._recommendation_class(
             filter_result.decision, ranking_score, confidence
         )
+        if recommendation_class is RecommendationClass.STRONG_CANDIDATE and (
+            condition in {PropertyCondition.UNKNOWN, PropertyCondition.DEVELOPER_STANDARD}
+            or (
+                listing.construction_year is not None
+                and listing.construction_year > listing.fetched_at.year
+            )
+            or location.category is BuyerLocationClass.UNKNOWN
+        ):
+            recommendation_class = RecommendationClass.WORTH_REVIEWING
         value_compensation_applied = self._supports_outside_area_review(
             listing, condition, market_context, location
         )
@@ -139,7 +151,7 @@ class BuyerAssessmentService:
         condition: PropertyCondition,
         location: LocationClassification,
     ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
-        points = 0
+        points = 0.0
         positives: list[str] = []
         cautions: list[str] = []
 
@@ -155,99 +167,97 @@ class BuyerAssessmentService:
             else {"stare podgórze", "dębniki", "ruczaj"}
         )
 
-        budget_headroom = max(0, budget_cap - listing.price_pln)
-        if budget_headroom >= 200_000:
-            points += 20
-            positives.append("Excellent budget headroom")
-        elif budget_headroom >= 100_000:
-            points += 18
-            positives.append("Good budget headroom")
-        elif budget_headroom >= 50_000:
-            points += 10
+        parking = assess_parking(listing)
+        cautions.extend(parking.cautions)
+        budget_headroom = max(0, budget_cap - parking.effective_price(listing))
+        points += min(18.0, 18.0 * budget_headroom / 200_000)
+        if budget_headroom >= 50_000:
             positives.append("Useful budget headroom")
         elif budget_headroom > 0:
-            points += 4
             cautions.append("Purchase price nearly consumes budget")
 
-        if listing.area_m2 >= minimum_area + 30:
-            points += 18
-            positives.append("Very large usable area")
-        elif listing.area_m2 >= minimum_area + 5:
-            points += 10
+        points += 12.0 * (1.0 - exp(-max(0, listing.area_m2 - minimum_area) / 35.0))
+        if listing.area_m2 >= minimum_area + 5:
             positives.append("Useful size / layout")
         else:
-            points += 4
             cautions.append("Area only just above minimum")
 
         if location.category is BuyerLocationClass.KRAKOW:
-            points += 15
+            points += 14
             positives.append(f"{profile_city} location")
-            known_areas = {
-                value.casefold()
-                for value in (listing.district, listing.neighbourhood)
-                if value
-            }
-            if preferred_areas & known_areas:
-                points += 10
-                positives.append(f"Preferred {profile_city} area")
+            area_bonus = preferred_area_bonus(
+                (listing.district, listing.neighbourhood), preferred_areas,
+                krakow=profile_city.casefold() in {"kraków", "krakow"},
+            )
+            points += area_bonus
+            if area_bonus:
+                positives.append(
+                    f"Preferred {profile_city} area" if area_bonus == 8 else
+                    "Preferred south/southwest Kraków location"
+                )
         elif location.category is BuyerLocationClass.NEAR_KRAKOW:
-            points += 8
+            points += 6
             positives.append("Near Kraków (approximate locality band)")
         elif location.category is BuyerLocationClass.OUTSIDE_TARGET_AREA:
             cautions.append(f"Outside {profile_city}")
         else:
             cautions.append("Location distance from Kraków is unverified")
 
-        if listing.has_parking is True:
-            points += 25
+        if parking.available is True:
+            points += 24
             positives.append("Verified parking")
-        elif listing.has_parking is None:
+        elif parking.available is None:
+            if not self.profile or self.profile.parking.required:
+                points -= 8
             cautions.append("Parking unknown")
 
         if listing.construction_year is None:
             cautions.append("Construction year unknown")
+        elif listing.construction_year > listing.fetched_at.year:
+            cautions.append("Future construction year; completion is unverified")
         elif listing.construction_year >= preferred_year:
-            points += 18
+            points += 8
             positives.append(f"Built {listing.construction_year}")
         elif listing.construction_year < 1990:
             cautions.append(f"Older building ({listing.construction_year})")
-        else:
-            points += 4
-
-        if listing.rooms >= 3:
-            points += 8
-            positives.append("At least 3 rooms")
-        else:
-            cautions.append("Limited room count")
-
+        outdoor = 0
         if listing.has_garden is True:
-            points += 8
+            outdoor += 6
             positives.append("Garden confirmed")
         if listing.has_terrace is True:
-            points += 5
+            outdoor += 4
             positives.append("Terrace confirmed")
         if listing.has_balcony is True:
-            points += 3
+            outdoor += 2
             positives.append("Balcony confirmed")
+        points += min(8, outdoor)
 
         if condition in {
             PropertyCondition.NEW,
             PropertyCondition.MODERN,
             PropertyCondition.FULLY_RENOVATED,
         }:
-            points += 8
+            points += 14
             positives.append(f"Condition: {condition.value.replace('_', ' ')}")
         elif condition is PropertyCondition.NEEDS_RENOVATION:
-            points -= 30
+            points -= 24
             cautions.append("Major renovation/completion required")
         elif condition is PropertyCondition.DEVELOPER_STANDARD:
+            points -= 12
             cautions.append("Developer standard — interior finishing required")
         else:
             cautions.append("Condition unknown")
 
         if filter_result.decision is FilterDecision.REVIEW:
             positives = [item for item in positives if item != f"{profile_city} location"]
-        return max(0, min(100, points)), tuple(positives), tuple(cautions)
+        personal_score = max(0, min(100, round(points)))
+        if (not self.profile or self.profile.parking.required) and (
+            parking.available is None
+            or parking.cost_unknown
+            or parking.effective_price(listing) > budget_cap
+        ):
+            personal_score = min(personal_score, 64)
+        return personal_score, tuple(positives), tuple(cautions)
 
     @staticmethod
     def _confidence(
@@ -258,12 +268,17 @@ class BuyerAssessmentService:
         cautions: list[str] = []
         if location.category is BuyerLocationClass.UNKNOWN:
             cautions.append("Location distance from Kraków is unverified")
-        if listing.has_parking is None:
+        parking = assess_parking(listing)
+        if parking.available is None:
             return RecommendationConfidence.LOW, tuple(
                 ("Parking information unknown", *cautions)
             )
         if listing.construction_year is None:
             cautions.append("Construction year unknown")
+        elif listing.construction_year > listing.fetched_at.year:
+            cautions.append("Future construction year; completion is unverified")
+        if parking.cost_unknown:
+            cautions.append("Additional parking cost is unverified")
         if condition is PropertyCondition.UNKNOWN:
             cautions.append("Condition unknown")
         if all(
@@ -314,10 +329,10 @@ class BuyerAssessmentService:
         }
         preferred_year = self.profile.construction.preferred_min_year if self.profile else 2015
         independent_fit_signals = sum((
-            listing.has_parking is True,
+            assess_parking(listing).available is True,
             listing.has_garden is True or listing.has_terrace is True,
             listing.construction_year is not None
-            and listing.construction_year >= preferred_year,
+            and preferred_year <= listing.construction_year <= listing.fetched_at.year,
             condition in preferred_conditions,
         ))
         return independent_fit_signals >= 2

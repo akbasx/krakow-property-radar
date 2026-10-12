@@ -114,7 +114,7 @@ def test_buyer_top_picks_return_fewer_than_quota_when_rest_are_low_priority(comp
     repository, service = components
     now = datetime.now(UTC)
     for identity, changes in (
-        ("worth", {}),
+        ("worth", {"condition": PropertyCondition.MODERN}),
         ("low", {"condition": PropertyCondition.NEEDS_RENOVATION}),
     ):
         repository.upsert_observation(
@@ -185,7 +185,7 @@ def test_best_available_delivery_is_deduplicated_and_formatted(components):
     candidate = service.candidates(now=now)[0]
 
     text = format_recommendation(candidate)
-    assert "STRONG CANDIDATE" in text
+    assert "WORTH REVIEWING" in text
     assert "WHY IT FITS" in text
     assert "CHECK" in text
     assert "Best available" not in text
@@ -213,6 +213,7 @@ def test_recommendation_message_has_compact_buyer_explanation(components):
         source_listing_id="buyer-message",
         has_parking=True,
         construction_year=2020,
+        condition=PropertyCondition.MODERN,
     )
     repository.upsert_observation(value)
     service.scorer = SimpleNamespace(
@@ -578,7 +579,9 @@ def test_success_records_delivery_failure_does_not(components):
 
 def test_cached_translation_preview_and_outside_caution(components):
     repository, service = components
-    value = listing(city="Wieliczka", price_pln=100_000, area_m2=200.0)
+    value = listing(
+        city="Wieliczka", price_pln=100_000, area_m2=200.0, condition=PropertyCondition.MODERN
+    )
     repository.upsert_observation(value)
     repository.save_title_translation(value.source, value.source_listing_id,
                                       value.title, "Ev <bahçe>")
@@ -697,7 +700,7 @@ def test_normal_new_alert_marks_recommendation(components):
     from app.telegram.service import TelegramNotificationService
 
     repository, service = components
-    value = listing()
+    value = listing(condition=PropertyCondition.MODERN)
     provider = SimpleNamespace(fetch_email_results=lambda: [ParsedEmailResult(
         "message", "FakeParser", [value]
     )])

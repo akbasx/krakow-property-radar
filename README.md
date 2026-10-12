@@ -76,7 +76,7 @@ without replacing those source identities. Source access rules are documented in
 
 ## Opportunity score and shortlist
 
-The deterministic 0–100 opportunity score is a search-priority score based on the active user profile, not a professional property valuation. It rewards explicit facts such as budget headroom, useful area above the minimum (with diminishing returns), preferred Kraków areas, confirmed parking and outdoor space, preferred construction year, and explicitly normalized condition. Unknown values remain neutral and produce cautions where useful.
+The deterministic 0–100 opportunity score is a search-priority score based on the active user profile, not a professional property valuation. It rewards budget headroom, useful area with diminishing returns, preferred Kraków areas, property parking, outdoor space, completed construction age, and explicitly normalized condition. Required parking that is unknown or unaffordable remains reviewable but cannot be shortlisted. Developer standard carries a finishing penalty and never receives a move-in-ready benefit. See [scoring calibration](docs/scoring_calibration.md) for weights and paid-parking semantics.
 
 The score tiers are:
 

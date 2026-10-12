@@ -61,7 +61,7 @@ def test_score_is_bounded_and_deterministic(
     assert 0 <= first.score <= 100
 
 
-def test_unknown_fields_are_neutral_and_confirmed_features_add_points(
+def test_unknown_fields_require_review_and_confirmed_features_add_points(
     scorer: OpportunityScorer, listing_factory: Callable[..., PropertyListing]
 ) -> None:
     unknown = listing_factory(
@@ -276,12 +276,12 @@ def test_near_krakow_is_acceptable_and_can_remain_strong(
     listing = listing_factory(
         city="Rząska",
         district=None,
-        price_pln=760_000,
-        area_m2=67.67,
+        price_pln=700_000,
+        area_m2=80.0,
         rooms=4,
         has_parking=True,
         construction_year=2022,
-        condition=None,
+        condition="modern",
     )
     filtered = FilterResult(FilterDecision.REVIEW, listing, [])
     assessment = assessor.assess(listing, filtered, score(scorer, listing), None)
@@ -334,7 +334,8 @@ def test_krakow_and_preferred_district_keep_existing_location_benefit(
     assert assessment.location_penalty == 0
     assert "Preferred Kraków area" in result.reasons
     assert "Preferred Kraków area" in assessment.positives
-    assert assessment.recommendation_class.value == "STRONG_CANDIDATE"
+    # Location preference alone does not establish a move-in-ready top candidate.
+    assert assessment.recommendation_class.value == "WORTH_REVIEWING"
 
 
 def test_outside_low_market_evidence_cannot_be_compensated_by_price_and_area(

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.config_loader import load_search_profile
@@ -12,7 +13,11 @@ from app.database import (
     create_database_engine,
     initialize_database,
 )
+from app.database.conversion import record_to_listing
+from app.database.models import ListingRecord
 from app.filters import FilterDecision, HardFilterEngine
+from app.manual_enrichment import apply_manual_facts
+from app.recommendations.service import _manual_facts_by_id, _representative_listing_ids
 from app.scoring import OpportunityScorer, OpportunityTier
 
 DEFAULT_PROFILE_PATH = Path("config/search_profile.yaml")
@@ -35,7 +40,19 @@ def rescore_repository(
 
     scorer = OpportunityScorer(filter_engine.profile)
     shortlisted = highly_recommended = worth_reviewing = rejected = 0
-    listings = repository.list_listings()
+    # Resolve exactly the same canonical manual-fact owners as buyer ranking,
+    # once per inventory rather than querying every row or persisting overlays.
+    with repository.session_factory() as session:
+        records = session.scalars(select(ListingRecord)).all()
+        targets = {}
+        _representative_listing_ids(session, records, targets=targets)
+        manual = _manual_facts_by_id(session)
+        listings = [
+            apply_manual_facts(
+                record_to_listing(record), manual.get(targets.get(record.id, record.id))
+            )
+            for record in records
+        ]
     for listing in listings:
         filter_result = filter_engine.evaluate(listing)
         if filter_result.decision is FilterDecision.REJECT:

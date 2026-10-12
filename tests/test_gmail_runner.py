@@ -60,6 +60,9 @@ def listing_factory() -> Callable[..., PropertyListing]:
 
     def create(**changes: Any) -> PropertyListing:
         data = baseline.model_dump(exclude={"price_per_m2_pln"})
+        # Notification/retry fixtures need an explicitly finished baseline.
+        # Missing-condition scenarios below still opt into condition=None.
+        data["condition"] = PropertyCondition.MODERN
         data.update(changes)
         return PropertyListing.model_validate(data)
 
@@ -123,7 +126,7 @@ def test_new_match_and_review_notify(
     assert summary.policy_skips == [
         (
             "mock:review",
-            "WORTH_REVIEWING retained in inventory; more buyer-critical information is needed.",
+            "Buyer fit is LOW_PRIORITY; immediate notification is suppressed.",
         )
     ]
 
@@ -403,7 +406,7 @@ def test_dry_run_reads_state_without_database_or_telegram_mutation(
     assert repository.writes == 0
     assert summary.event_counts[ListingEventType.NEW] == 1
     assert summary.dry_run_results[0].would_notify is False
-    assert "more buyer-critical information" in summary.dry_run_results[0].telegram_reason
+    assert "LOW_PRIORITY" in summary.dry_run_results[0].telegram_reason
     assert summary.telegram_sent == 0
 
 
@@ -579,7 +582,7 @@ def test_repeated_dry_run_is_identical_and_does_not_call_notification_service(
                 "has_parking": True,
                 "has_garden": False,
             },
-            True,
+            False,
         ),
         (
             "low",
@@ -656,7 +659,7 @@ def test_new_buyer_fit_controls_notification_intent(
                 "has_parking": True,
                 "has_garden": False,
             },
-            True,
+            False,
         ),
         (
             "low",
@@ -760,13 +763,13 @@ def test_low_priority_becoming_worth_on_price_drop_can_notify(
     listing_repository.upsert_observation(low_priority)
     improved = low_priority.model_copy(
         update={
-            "price_pln": 850_000,
+            "price_pln": 700_000,
             "area_m2": 61.0,
             "rooms": 3,
             "city": "Wieliczka",
             "street": "Lipowa 12",
             "construction_year": 2010,
-            "condition": PropertyCondition.DEVELOPER_STANDARD,
+            "condition": PropertyCondition.MODERN,
             "has_parking": True,
             "has_garden": True,
             "has_terrace": True,

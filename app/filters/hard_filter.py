@@ -6,6 +6,7 @@ from enum import StrEnum
 from app.location_classification import BuyerLocationClass, classify_buyer_location
 from app.models.property_listing import PropertyListing
 from app.models.search_profile import SearchProfile
+from app.normalize.parking import assess_parking
 
 
 class FilterDecision(StrEnum):
@@ -34,6 +35,7 @@ class HardFilterEngine:
     def evaluate(self, listing: PropertyListing) -> FilterResult:
         rejection_reasons: list[str] = []
         review_reasons: list[str] = []
+        parking = assess_parking(listing)
 
         if listing.transaction_type != self.profile.transaction.type:
             rejection_reasons.append(
@@ -62,6 +64,11 @@ class HardFilterEngine:
             rejection_reasons.append(
                 f"Price exceeds the hard maximum of {self.profile.price.hard_max_pln} PLN."
             )
+        elif (
+            parking.mandatory
+            and parking.effective_price(listing) > self.profile.price.hard_max_pln
+        ):
+            rejection_reasons.append("Price including mandatory parking exceeds the hard maximum.")
         if listing.area_m2 < self.profile.area.min_m2:
             rejection_reasons.append(
                 f"Area is below the minimum of {self.profile.area.min_m2:g} m²."
@@ -75,10 +82,18 @@ class HardFilterEngine:
             rejection_reasons.append("Property type is not accepted by the search profile.")
 
         if self.profile.parking.required:
-            if listing.has_parking is False:
+            if parking.available is False:
                 rejection_reasons.append("Parking is required but the listing has no parking.")
-            elif listing.has_parking is None:
+            elif parking.available is None:
                 review_reasons.append("Parking is required but its availability is unknown.")
+            if parking.cost_unknown:
+                review_reasons.append("Parking purchase cost is unverified.")
+            elif (
+                not parking.mandatory
+                and parking.extra_pln
+                and parking.effective_price(listing) > self.profile.price.hard_max_pln
+            ):
+                review_reasons.append("Optional/quoted parking purchase exceeds the total budget.")
 
         if rejection_reasons:
             return FilterResult(FilterDecision.REJECT, listing, rejection_reasons + review_reasons)

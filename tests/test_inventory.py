@@ -141,10 +141,10 @@ def test_import_summary_uses_final_buyer_recommendation_classes(
         row(
             "worth",
             has_parking=None,
-            construction_year=None,
-            condition=None,
+            construction_year=2020,
+            condition="modern",
             price_pln=700_000,
-            area_m2=80.0,
+            area_m2=100.0,
             rooms=3,
         ),
         row(

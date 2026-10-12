@@ -6,6 +6,7 @@ No coordinates or external geocoding are available in the current inventory.
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -66,6 +67,24 @@ def canonical_city(value: str) -> str:
     if unicodedata.normalize("NFC", value.strip()).casefold() in {"krakow", "kraków"}:
         return "Kraków"
     return value
+
+
+def preferred_area_bonus(
+    values: Iterable[str | None], preferred_areas: Iterable[str], *, krakow: bool
+) -> int:
+    """Buyer preference only, never a neighborhood quality or distance claim."""
+    known = {
+        re.sub(r"^dzielnica (?:[ivxlcdm]+|\d+) ", "", normalize_locality(value))
+        for value in values if value
+    }
+    if known & {normalize_locality(area) for area in preferred_areas}:
+        return 8
+    # Explicit southern/southwestern locality labels; no guessing from street/title.
+    southern = {
+        "skotniki", "kobierzyn", "sidzina", "kliny", "opatkowice", "swoszowice",
+        "lagiewniki", "borek falecki", "lagiewniki borek falecki",
+    }
+    return 4 if krakow and known & southern else 0
 
 
 def classify_buyer_location(city: str, preferred_city: str) -> LocationClassification:

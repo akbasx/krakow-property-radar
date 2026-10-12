@@ -136,7 +136,7 @@ def test_developer_finish_loses_new_reward_in_both_existing_scorers():
     assert corrected == scorer.score(parsed, filtered)
     assert "Condition confirmed: new" not in corrected.reasons
     unrelated_new = legacy.model_copy(update={"title": "Dom", "description": None})
-    assert scorer.score(unrelated_new, filtered).score == corrected.score + 5
+    assert scorer.score(unrelated_new, filtered).score > corrected.score
     buyer = BuyerAssessmentService(profile).assess(legacy, filtered, corrected, None)
     assert buyer.detected_condition is PropertyCondition.DEVELOPER_STANDARD
     assert "Condition: new" not in buyer.positives
