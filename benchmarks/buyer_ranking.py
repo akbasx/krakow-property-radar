@@ -211,7 +211,10 @@ def run_once(size, *, reference_ref=None, mode="ranking", batch=20, profile_path
             market_module = market_benchmark
         timed(market_module, "load_observations", "market_candidate_loading")
         timed(market_module, "group_possible_duplicates", "market_duplicate_review")
-        timed(sys.modules[service_class.__module__], "group_possible_duplicates", "ranking_review")
+        grouping = (
+            "group_possible_duplicates" if reference_ref else "group_recommendation_duplicates"
+        )
+        timed(sys.modules[service_class.__module__], grouping, "ranking_review")
         timed(context_module.ListingMarketContextService, "evaluate", "market_evaluation")
         profiler = cProfile.Profile() if profile_path else None
         if profiler:

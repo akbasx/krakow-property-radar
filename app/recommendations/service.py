@@ -20,7 +20,7 @@ from app.database.models import (
 )
 from app.deduplication import (
     ListingSnapshot,
-    group_possible_duplicates,
+    group_recommendation_duplicates,
     select_representative,
 )
 from app.filters import FilterDecision, HardFilterEngine
@@ -322,12 +322,10 @@ class RecommendationService:
 
     @staticmethod
     def _suppress_near_duplicates(candidates, limit):
-        # Confirmed duplicate clusters were reduced to one representative before
-        # ranking. Extremely strong POSSIBLE groups are presentation-only: source
-        # records and cluster tables remain untouched.
+        # Recheck current evidence: enrichment can leave confirmed cross-posts in
+        # separate persisted clusters. This never changes canonical fact owners.
         if len(candidates) <= 1:
             return candidates[:limit]
-        rank_by_id = {candidate.database_id: index for index, candidate in enumerate(candidates)}
         snapshots = [
             ListingSnapshot(
                 candidate.database_id,
@@ -337,14 +335,11 @@ class RecommendationService:
             for candidate in candidates
         ]
         grouped_ids = {}
-        for group in group_possible_duplicates(snapshots):
+        for group in group_recommendation_duplicates(snapshots):
             if len(group) <= 1:
                 continue
             ids = tuple(item.database_id for item in group)
-            winner = min(
-                ids,
-                key=rank_by_id.__getitem__,
-            )
+            winner = select_representative(group).database_id
             for database_id in ids:
                 grouped_ids[database_id] = (
                     winner,

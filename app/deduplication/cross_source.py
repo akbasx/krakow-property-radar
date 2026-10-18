@@ -328,9 +328,76 @@ def group_possible_duplicates(
     pairs = find_possible_duplicates(
         listings, min_score=min_score, include_same_source=False
     )
+    return _group_duplicate_pairs(listings, [
+        (pair.listing_a.database_id, pair.listing_b.database_id) for pair in pairs
+    ])
+
+
+def recommendation_duplicate(a: PropertyListing, b: PropertyListing) -> bool:
+    """Strong presentation evidence, without changing identities or NEW policy.
+
+    District/floor alone and developer marketing templates do not identify a unit.
+    Exact numbers corroborate a street/floor cross-post or an older resale advert
+    with identical title, visible location and building details.
+    """
+
+    assessment = compare_listings(a, b)
+    if assessment.conflicts or assessment.match_type is MatchType.NO_MATCH:
+        return False
+    if a.transaction_type != b.transaction_type:
+        return False
+    if a.price_pln != b.price_pln or a.area_m2 != b.area_m2:
+        return False
+    for field in ("has_parking", "has_garden", "has_balcony", "has_terrace", "total_floors"):
+        first, second = getattr(a, field), getattr(b, field)
+        if first is not None and second is not None and first != second:
+            return False
+    same_floor = a.floor is not None and a.floor == b.floor
+    same_street = bool(
+        a.street and b.street and _normalize_street(a.street) == _normalize_street(b.street)
+    )
+    if a.source != b.source:
+        return same_street and same_floor and assessment.auto_cluster
+    return bool(
+        assessment.match_type is MatchType.POSSIBLE
+        and same_floor
+        and a.total_floors is not None and a.total_floors == b.total_floors
+        and a.construction_year is not None and a.construction_year == b.construction_year
+        and a.construction_year < min(a.fetched_at.year, b.fetched_at.year) - 2
+        and a.market_type != "primary" and b.market_type != "primary"
+        and normalize_text(a.title) == normalize_text(b.title)
+        and _shared_visible_location(a, b)
+        and normalize_text(a.description or "") == normalize_text(b.description or "")
+    )
+
+
+def group_recommendation_duplicates(
+    listings: list[ListingSnapshot],
+) -> list[list[ListingSnapshot]]:
+    """Recheck current eligible representations, including split stored clusters."""
+
+    cohorts = {}
+    for item in listings:
+        listing = item.listing
+        key = (
+            listing.property_type, normalize_text(listing.city), listing.rooms,
+            listing.area_m2, listing.price_pln,
+        )
+        cohorts.setdefault(key, []).append(item)
+    pairs = []
+    for cohort in cohorts.values():
+        for index, first in enumerate(cohort):
+            for second in cohort[index + 1:]:
+                if recommendation_duplicate(first.listing, second.listing):
+                    pairs.append((first.database_id, second.database_id))
+    return _group_duplicate_pairs(listings, pairs)
+
+
+def _group_duplicate_pairs(listings, pairs):
+    """Retain complete-link and ambiguity protection for both read-only passes."""
+
     compatible = {}
-    for pair in pairs:
-        first, second = pair.listing_a.database_id, pair.listing_b.database_id
+    for first, second in pairs:
         compatible.setdefault(first, set()).add(second)
         compatible.setdefault(second, set()).add(first)
     groups: list[list[ListingSnapshot]] = []

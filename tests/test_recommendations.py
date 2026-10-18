@@ -308,7 +308,7 @@ def test_possible_duplicates_remain_separate_inventory_candidates(components):
     ]
 
 
-def test_possible_duplicate_guard_suppresses_only_presentation_candidate(components):
+def test_price_area_only_possible_duplicates_remain_separate(components):
     repository, service = components
     now = datetime.now(UTC)
     shared = {
@@ -360,12 +360,12 @@ def test_possible_duplicate_guard_suppresses_only_presentation_candidate(compone
     candidates = service.candidates(limit=3, now=now)
 
     identities = [item.listing.source_listing_id for item in candidates]
-    assert len({"possible-a", "possible-b"} & set(identities)) == 1
+    assert {"possible-a", "possible-b"} <= set(identities)
     assert "distinct" in identities
     possible_candidate = next(
         item for item in candidates if item.listing.source_listing_id.startswith("possible")
     )
-    assert possible_candidate.possible_duplicate_ids
+    assert not possible_candidate.possible_duplicate_ids
 
 
 def test_same_price_unrelated_locations_are_not_near_duplicates(components):

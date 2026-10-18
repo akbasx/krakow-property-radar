@@ -17,6 +17,7 @@ from app.deduplication.cross_source import (
     completeness_score,
     find_possible_duplicates,
     group_possible_duplicates,
+    group_recommendation_duplicates,
     select_representative,
 )
 
@@ -37,5 +38,6 @@ __all__ = [
     "completeness_score",
     "find_possible_duplicates",
     "group_possible_duplicates",
+    "group_recommendation_duplicates",
     "select_representative",
 ]

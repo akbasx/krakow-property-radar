@@ -31,6 +31,19 @@ from benchmarks.buyer_ranking import (
 from benchmarks.ranking_reference import BASE_REF, historical_module, ranking_implementation
 
 
+@pytest.fixture(autouse=True)
+def historical_presentation_policy():
+    # This module verifies the earlier performance optimization against its
+    # historical semantics. Current presentation policy has dedicated regression
+    # coverage in test_recommendation_duplicates; scoring/context stay comparable.
+    old = historical_module("app/recommendations/service.py")
+    with patch.object(
+        RecommendationService, "_suppress_near_duplicates",
+        staticmethod(old.RecommendationService._suppress_near_duplicates),
+    ):
+        yield
+
+
 @pytest.fixture(scope="module")
 def inventory():
     with synthetic_repository(140) as (repository, engine):
