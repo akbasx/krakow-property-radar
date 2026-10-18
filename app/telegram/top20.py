@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from html import escape
 from html.parser import HTMLParser
@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config_loader import load_search_profile
 from app.database import ListingRepository, create_database_engine
 from app.monitoring.duplicate_clusters import find_possible_candidates
+from app.recommendations.candidate_decision import candidate_decision
 from app.recommendations.decisions import BuyerDecisionService
 from app.recommendations.followup import BuyerFollowupService, FollowupStatus
 from app.recommendations.formatter import format_top20_candidate
@@ -126,31 +127,42 @@ def _build_snapshot(database, profile_path, *, now=None):
                     | related.get(candidate.database_id, set())
                 ))
             ) for candidate in candidates]
-            cards = [
-                {
-                    "listing_id": candidate.database_id,
-                    "html": format_top20_candidate(
-                        candidate, rank=index + 1, total=len(candidates),
-                        similar_offer_ids=tuple(other.database_id for other in candidates if (
-                            other.database_id != candidate.database_id
-                            and other.listing.city == candidate.listing.city
-                            and other.listing.district == candidate.listing.district
-                            and other.listing.property_type is candidate.listing.property_type
-                            and other.listing.price_pln == candidate.listing.price_pln
-                            and other.listing.area_m2 == candidate.listing.area_m2
-                            and other.listing.rooms == candidate.listing.rooms
-                        )),
-                    ),
-                    "price_pln": candidate.listing.price_pln,
-                    "area_m2": candidate.listing.area_m2,
-                    "location": ", ".join(p for p in (
-                        candidate.listing.district, candidate.listing.city
-                    ) if p),
-                    "score": candidate.buyer_assessment.ranking_score,
-                    "tier": candidate.buyer_assessment.recommendation_class.value,
-                }
-                for index, candidate in enumerate(candidates)
-            ]
+            cards = []
+            for index, candidate in enumerate(candidates):
+                similar = tuple(
+                    other.database_id
+                    for other in candidates
+                    if (
+                        other.database_id != candidate.database_id
+                        and other.listing.city == candidate.listing.city
+                        and other.listing.district == candidate.listing.district
+                        and other.listing.property_type is candidate.listing.property_type
+                        and other.listing.price_pln == candidate.listing.price_pln
+                        and other.listing.area_m2 == candidate.listing.area_m2
+                        and other.listing.rooms == candidate.listing.rooms
+                    )
+                )
+                decision = candidate_decision(candidate, similar_offer_ids=similar)
+                cards.append(
+                    {
+                        "listing_id": candidate.database_id,
+                        "html": format_top20_candidate(
+                            candidate,
+                            rank=index + 1,
+                            total=len(candidates),
+                            similar_offer_ids=similar,
+                        ),
+                        "price_pln": candidate.listing.price_pln,
+                        "area_m2": candidate.listing.area_m2,
+                        "location": ", ".join(
+                            p for p in (candidate.listing.district, candidate.listing.city) if p
+                        ),
+                        "score": candidate.buyer_assessment.ranking_score,
+                        "tier": candidate.buyer_assessment.recommendation_class.value,
+                        "decision": asdict(decision),
+                        "questions": decision.questions,
+                    }
+                )
             return {"generated_at": now.isoformat(), "cards": cards}
     finally:
         engine.dispose()

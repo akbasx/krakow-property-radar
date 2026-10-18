@@ -1,6 +1,5 @@
 """HTML-safe recommendation messages with factual scoring evidence."""
 
-import re
 from html import escape
 
 from app.analytics import relative_label_text
@@ -188,6 +187,7 @@ def _listing_link(url):
 def format_top20_candidate(candidate, *, rank, total, similar_offer_ids=()):
     """Bounded V2 inventory card; presentation never changes candidate facts/scores."""
     from app.normalize.parking import assess_parking
+    from app.recommendations.candidate_decision import candidate_decision
 
     listing = candidate.listing
     assessment = candidate.buyer_assessment
@@ -213,50 +213,8 @@ def format_top20_candidate(candidate, *, rank, total, similar_offer_ids=()):
     ) if getattr(listing, field) is True]
     facts.extend(outdoor)
     facts.extend(buyer_criteria_facts(listing))
-    cautions = []
-    if listing.city.casefold() not in {"kraków", "krakow"}:
-        cautions.append(f"Reported locality outside Kraków: {listing.city}; verify distance/value")
-    # Existing inventory-audit review bounds; disclosure only, never a score/filter change.
-    if listing.price_per_m2_pln < 3000 or listing.price_per_m2_pln > 40000:
-        cautions.append("Price/area outlier: verify full price and ownership scope")
-    if re.search(r"\budział(?:ów|u|y)?\b|\bTBS\b", listing.title + " " +
-                 (listing.description or ""), re.I):
-        cautions.append("Ownership scope review: share/TBS wording; verify what is being sold")
-    if parking.available is None:
-        cautions.append("Parking unknown; verify dedicated parking and its cost")
-    if condition is None or condition == "unknown":
-        cautions.append("Condition unknown; verify interior finish")
-    if condition == "developer_standard":
-        cautions.append("Developer standard: interior finishing required")
-    if listing.construction_year and listing.construction_year > listing.fetched_at.year:
-        cautions.append("Future advertised construction year; verify completion/handover")
-    if parking.extra_pln:
-        kind = "Mandatory" if parking.mandatory else "Optional" if parking.optional else "Extra"
-        cautions.append(
-            f"{kind} parking: +{parking.extra_pln:,} PLN; "
-            f"total with parking {parking.effective_price(listing):,} PLN"
-        )
-    cautions.extend(parking.cautions)
-    if candidate.possible_duplicate_ids:
-        cautions.append(
-            "Likely duplicate (not confirmed): DB "
-            + ", ".join(map(str, candidate.possible_duplicate_ids))
-        )
-    if similar_offer_ids:
-        cautions.append(
-            "Similar offer: DB " + ", ".join(map(str, similar_offer_ids))
-            + "; possible same unit — verify (not confirmed)"
-        )
-    if candidate.confirmed_cluster_size > 1:
-        cautions.append(
-            f"Confirmed duplicate representative ({candidate.confirmed_cluster_size} sources)"
-        )
-    if assessment:
-        cautions.extend(assessment.cautions)
-    cautions.extend(candidate.opportunity.cautions)
-    cautions = list(dict.fromkeys(cautions))
-    reasons = assessment.positives if assessment else candidate.opportunity.reasons
-    tier = assessment.recommendation_class.value.replace("_", " ") if assessment else "REVIEW"
+    decision = candidate_decision(candidate, similar_offer_ids=similar_offer_ids)
+    tier = decision.status.value.replace("_", " ")
     score = assessment.ranking_score if assessment else candidate.opportunity.score
     lines = [
         f"<b>TOP {total} · #{rank}/{total}</b>",
@@ -266,12 +224,22 @@ def format_top20_candidate(candidate, *, rank, total, similar_offer_ids=()):
         f"<b>{listing.price_pln:,} PLN</b> · {listing.area_m2:g} m² · "
         f"{listing.price_per_m2_pln:,.0f} PLN/m² · {listing.rooms} rooms",
         " · ".join(facts),
-        "WHY IT FITS\n" + "\n".join(f"• {plain(reason, 120)}" for reason in reasons[:4]),
     ]
-    if cautions:
-        lines.append("CHECK\n" + "\n".join(f"• {plain(caution, 160)}" for caution in cautions[:10]))
-        if len(cautions) > 10:
-            lines.append(f"{len(cautions) - 10} further uncertainties; check the full listing.")
+    if decision.strengths:
+        lines.append("\n".join(f"✅ {plain(reason, 100)}" for reason in decision.strengths))
+    if decision.verification:
+        shown = decision.verification[:4]
+        lines.append("VERIFY\n" + "\n".join(f"❓ {plain(check.item, 90)}" for check in shown))
+        if len(decision.verification) > len(shown):
+            remaining = len(decision.verification) - len(shown)
+            lines.append(f"{remaining} more checks in decision summary.")
+    if decision.cautions:
+        lines.append("\n".join(f"⚠️ {plain(caution, 140)}" for caution in decision.cautions[:7]))
+        if len(decision.cautions) > 7:
+            lines.append(f"{len(decision.cautions) - 7} more cautions in decision summary.")
+    if decision.questions:
+        lines.append("ASK\n" + "\n".join(plain(q, 110) for q in decision.questions))
+    lines.append("Recommendation: " + decision.recommendation.value.replace("_", " "))
     lines.extend([
         f"Seen {candidate.last_seen.date()} · availability unverified",
         listing_link(listing.url),
