@@ -137,8 +137,13 @@ def test_generic_backfill_command_uses_local_html_and_suppresses_notifications(
     (directory / "page.html").write_text(page(card()), encoding="utf-8")
     engine = create_database_engine(f"sqlite:///{tmp_path / 'cli.db'}")
     monkeypatch.setattr(backfill_cli, "create_database_engine", lambda: engine)
+    # Keep the real OS lock, rooted beside this test's temporary database.
+    monkeypatch.setattr(
+        "app.recommendations.lock.__file__", str(tmp_path / "app/recommendations/lock.py")
+    )
 
     assert backfill_cli.main(["--source", "otodom", "--path", str(directory)]) == 0
+    assert (tmp_path / "logs/property_radar.lock").is_file()
 
     output = capsys.readouterr().out
     assert "Valid listings: 1" in output

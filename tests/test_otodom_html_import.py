@@ -369,8 +369,13 @@ def test_directory_import_is_seeded_event_free_and_does_not_downgrade_monitored(
     )
     repository.upsert_observation(monitored, observed_at=OBSERVED_AT)
     monkeypatch.setattr(import_otodom_html, "create_database_engine", lambda: engine)
+    # Keep the real OS lock, rooted beside this test's temporary database.
+    monkeypatch.setattr(
+        "app.recommendations.lock.__file__", str(tmp_path / "app/recommendations/lock.py")
+    )
 
     assert import_otodom_html.main(["--directory", str(input_directory)]) == 0
+    assert (tmp_path / "logs/property_radar.lock").is_file()
 
     with repository.session_factory() as session:
         records = list(session.scalars(select(ListingRecord)))
