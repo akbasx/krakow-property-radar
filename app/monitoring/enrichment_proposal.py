@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import create_database_engine, initialize_database
 from app.enrichment_proposal import EnrichmentProposal, propose
-from app.manual_enrichment import save_manual_facts
+from app.manual_enrichment import MANUAL_FIELD_COLUMNS, save_manual_facts
 
 _DATABASE_PATH = Path("data/property_radar.db")
 
@@ -38,10 +38,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _fields(value: str) -> set[str]:
     fields = {item.strip() for item in value.split(",") if item.strip()}
-    valid = {
-        "parking", "year", "address", "condition", "floor", "elevator", "balcony",
-        "terrace", "garden", "garden_legal_status", "notes",
-    }
+    valid = set(MANUAL_FIELD_COLUMNS)
     unknown = fields - valid
     if unknown:
         raise argparse.ArgumentTypeError("Unknown field(s): " + ", ".join(sorted(unknown)))

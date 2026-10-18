@@ -27,6 +27,18 @@ def _plain(text):
     ).decode()
 
 
+def _clauses(text):
+    """Retain decimal prices/distances and separate labelled evidence blocks."""
+    return re.split(r"[;\n!?]+|(?<!\d)\.(?!\d)", text)
+
+
+def _amount(value):
+    compact = value.replace(" ", "")
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", compact):
+        compact = compact.replace(".", "")
+    return float(compact.replace(",", "."))
+
+
 def extract_buyer_criteria(text):
     """Return normalized facts and review cautions, never marketing inferences."""
     text = _plain(text or "")
@@ -39,16 +51,24 @@ def extract_buyer_criteria(text):
         elif unique:
             cautions.append(f"Conflicting {field} evidence; review required")
 
-    accept("admin_fee_pln_month", [
-        float(re.sub(r"[\s.]", "", m).replace(",", "."))
-        for m in re.findall(
-            r"\b(?:czynsz(?:\s+administracyjny)?|oplaty administracyjne)"
-            r"(?:\s+z mediami)?"
-            r"\s*(?:wynosi|w wysokosci|:|-)?\s*(\d{1,4}(?:[ .,]\d{3})?(?:,\d{2})?)"
-            r"\s*(?:zl|pln)(?!\s*(?:/\s*(?:m2|rok)|za\s+rok))", text
-        )
-        if not re.search(r"\b(?:najem|wynajem|odstepne)\b", text)
-    ])
+    money = r"(?:\d{1,3}(?:[ .]\d{3})+(?:[,.]\d{1,2})?|\d{1,5}(?:[,.]\d{1,2})?)"
+    fees = []
+    for match in re.finditer(
+        r"\b(?P<label>czynsz(?:\s+(?:administracyjny|do administracji|do wspolnoty|"
+        r"do spoldzielni))?|oplaty administracyjne|monthly administrative charge)"
+        rf"(?:\s+z mediami)?\s*(?:wynosi|w wysokosci|:|-)?\s*(?P<amount>{money})"
+        r"\s*(?:zl|pln)(?!\s*(?:/\s*(?:m2|rok)|za\s+rok))", text
+    ):
+        # An investment advertised "pod wynajem" can still state an explicit
+        # administrative fee. Bare czynsz near rental wording stays ambiguous.
+        if match['label'] == "czynsz" and re.search(
+            r"\b(?:najem|wynajem|wynajm\w*|odstepne)\b", text
+        ):
+            continue
+        if re.match(r"\s*(?:za|dotyczy)\s+(?:garaz|parking|miejsce)", text[match.end():]):
+            continue
+        fees.append(_amount(match['amount']))
+    accept("admin_fee_pln_month", fees)
     floor_values = [int(v) for pair in re.findall(
         r"\b(?:pietro\s*:?\s*(\d+)|(?<!\d)(\d+)\.?\s*pietr(?:o|ze))\b", text
     ) for v in pair if v]
@@ -57,30 +77,56 @@ def extract_buyer_criteria(text):
     accept("floor", floor_values)
     pairs = re.findall(r"pietro\s*:?\s*(\d+|parter)\s*/\s*(\d+)", text)
     accept("total_floors", [int(total) for _, total in pairs if int(total) > 0])
-    no_elevator = r"bez windy|brak windy|nie ma windy|winda\s*:\s*(?:nie|brak)"
-    negative = bool(re.search(rf"\b(?:{no_elevator})\b", text))
-    positive_text = re.sub(no_elevator, "", text)
-    positive_text = "\n".join(
-        clause for clause in re.split(r"[;\n.!?]+", positive_text)
-        if not re.search(r"\b(?:planowan\w*|bedzie|zostanie|nie)\b", clause)
+    no_elevator = (
+        r"bez windy|brak windy|nie ma windy|winda\s*:\s*(?:nie|brak)|"
+        r"(?:elevator|lift)\s*:\s*(?:no|false)"
     )
-    positive = bool(re.search(r"\b(?:winda|winde|z winda|winda\s*:\s*tak)\b", positive_text))
+    elevator_text = re.sub(
+        r"\b(?:service|goods|car)\s+(?:lift|elevator)\b|"
+        r"\b(?:winda|lift)\s+(?:towarow\w*|samochodow\w*|serwisow\w*)\b", "", text
+    )
+    negative = bool(re.search(rf"\b(?:{no_elevator})\b", elevator_text))
+    positive_text = re.sub(no_elevator, "", elevator_text)
+    positive_text = "\n".join(
+        clause for clause in _clauses(positive_text)
+        if not re.search(r"\b(?:planowan\w*|bedzie|beda|zostanie|nie|powstanie|obejmie)\b", clause)
+    )
+    positive_text = re.sub(
+        r"\b(?:winda|elevator|lift)\s+(?:towarow\w*|samochodow\w*|serwisow\w*|"
+        r"service|goods|car)\b|\b(?:service|goods|car)\s+(?:lift|elevator)\b",
+        "", positive_text,
+    )
+    positive = bool(re.search(
+        r"\b(?:winda|winde|z (?:dwiema|dwoma|dwiema osobowymi|\d+) windami|"
+        r"(?:elevator|lift)\s*:\s*(?:yes|true|available))\b", positive_text
+    ))
     accept("elevator", ([False] if negative else []) + ([True] if positive else []))
     modes = {
-        "tram": r"(?:przystanek tramwajowy|przystanku tramwajowego|tramwaj|tramwaju)",
-        "rail": r"(?:stacja kolejowa|stacji kolejowej|stacja skm|skm|ska|kolej|pociag)",
-        "bus": r"(?:przystanek autobusowy|przystanku autobusowego|autobus|autobusu)",
+        "tram": r"(?:przystanek (?:autobusowy i )?tramwajowy|przystanku tramwajowego|"
+                r"petl[aiy] tramwajow(?:a|ej)|tram stop|tram|tramwaj|tramwaju)",
+        "rail": r"(?:stacj[ai] (?:kolejowa|kolejowej|pkp|skm|ska)|"
+                r"train station|rail station|train|skm|ska|pkp|kolej|pociag)",
+        "bus": r"(?:przystanek autobusowy(?: i tramwajowy)?|przystanku autobusowego|"
+               r"bus stop|autobus|autobusu)",
     }
     transport_text = "\n".join(
-        clause for clause in re.split(r"[;\n.!?]+", text)
+        clause for clause in _clauses(text)
         if not re.search(r"\b(?:planowan\w*|bedzie|zostanie)\b", clause)
     )
     for mode, pattern in modes.items():
         for unit, suffix in ((r"m(?:etrow)?\b", "meters"), (r"min(?:ut(?:y)?)?\b", "minutes")):
-            values = re.findall(
-                rf"\b{pattern}\s*(?:[:\-]|w odleglosci|ok\.)?\s*(\d+)\s*{unit}", transport_text
-            ) + re.findall(
-                rf"\b(\d+)\s*{unit}\s*(?:(?:pieszo|piechota)\s+)?do\s+{pattern}\b", transport_text
+            forward = re.finditer(
+                rf"\b{pattern}\s*(?:[:\-]|w odleglosci|znajduje sie|ok\.)?"
+                rf"\s*(\d+)\s*{unit}", transport_text
+            )
+            values = [match[1] for match in forward if not (
+                suffix == "minutes" and re.match(
+                    r"\s*(?:jazdy|samochodem|do centrum|to (?:the )?(?:city )?cent(?:er|re))",
+                    transport_text[match.end():],
+                )
+            )] + re.findall(
+                rf"(?<![\d.,-])\b(\d+)\s*{unit}\s*(?:(?:pieszo|piechota|spacerem|walk)\s+)?"
+                rf"(?:do|od|to)\s+{pattern}\b", transport_text
             )
             accept(f"{mode}_{suffix}", [int(v) for v in values])
     ownership = []
@@ -89,22 +135,32 @@ def extract_buyer_criteria(text):
         r"(?:wlasnosc|ksieg\w* wieczyst\w*|kw)\b|"
         r"\b(?:kw|ksiega wieczysta)\s+(?:nie|w trakcie|do zalozenia)\b", text
     ))
-    if re.search(r"\b(?:pelna|odrebna) wlasnosc\b", text) and not legal_unclear:
+    legal_future = bool(re.search(
+        r"\b(?:ustanowienie|ustanowienia|przetarg|mozna zalozyc|mozliwosc zalozenia)\b|"
+        r"\b(?:czy|pytania o|informacje o|zalozeniu)\b[^.;\n]{0,30}\b(?:kw|ksieg)|"
+        r"\bkw\s*\?", text
+    ))
+    if re.search(
+        r"\b(?:(?:pelna|odrebna) wlasnosc|wlasnosc wyodrebniona|"
+        r"forma wlasnosci\s*:\s*wlasnosc)\b", text
+    ) and not legal_unclear and not legal_future:
         ownership.append("full_ownership")
-    if re.search(r"spoldzielcze wlasnosciowe", text):
+    if re.search(r"spoldzielcze[ -]+wlasnosciowe", text):
         ownership.append("cooperative_ownership")
     if re.search(
         r"\b(?:udzial w|udzialy w|spoldzielcze lokatorskie|nieuregulowany stan prawny)", text
     ):
         ownership.append("requires_review")
-    if not ownership and re.search(r"\b(?:ksiega wieczysta|kw)\b", text) and not legal_unclear:
+    if not ownership and re.search(
+        r"\b(?:(?:ksieg[aei]|ksiedze) wieczyst[aej]*|kw)\b", text
+    ) and not legal_unclear and not legal_future:
         ownership.append("land_register_stated")
     if legal_unclear:
         ownership = ["requires_review"]
     accept("ownership_type", ownership)
     building = []
     # Future, negated and hypothetical works do not establish completed works.
-    building_text = "\n".join(clause for clause in re.split(r"[;\n.!?]+", text) if not re.search(
+    building_text = "\n".join(clause for clause in _clauses(text) if not re.search(
         r"\b(?:nie|bez|planowan\w*|bedzie|beda|zostanie|zostana|gdyby)\b", clause
     ))
     subject = r"(?:budynek|blok|kamienica|dach|elewacja|czesci wspolne|instalacje budynku)"
@@ -121,11 +177,24 @@ def extract_buyer_criteria(text):
         building.append("renovated")
     if re.search(rf"\b{subject}\s+(?:jest\s+)?w (?:dobrym|bardzo dobrym) stanie", building_text):
         building.append("good")
+    if re.search(
+        r"\bbudynek\s*:\s*(?:(?!mieszkan|lokal|kuchni|lazienk)[^;\n]){0,120}"
+        r"\bw (?:bardzo )?dobrym stanie\b", building_text
+    ):
+        building.append("good")
+    if re.search(
+        r"\b(?:dom po termomodernizacji|wymienion\w* dach|"
+        r"odnowion\w* czesci wspolne|klatka schodowa po remoncie|"
+        r"w budynku wymieniono instalacje|building (?:has been )?renovated)\b", building_text
+    ):
+        building.append("renovated")
     major_work = (
         r"(?:wymaga\w* (?:generalnego |kapitalnego )?remontu|"
         r"do (?:generalnego |kapitalnego )?remontu)"
     )
     if re.search(rf"\b{subject}\s+(?:jest\s+)?{major_work}", building_text):
+        building.append("needs_major_work")
+    if re.search(r"\bbuilding requires major (?:renovation|repair)\b", building_text):
         building.append("needs_major_work")
     if "needs_major_work" in building and len(set(building)) > 1:
         facts["building_condition"] = "mixed"

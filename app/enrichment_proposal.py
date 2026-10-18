@@ -12,6 +12,8 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from app.normalize.buyer_criteria import CRITERIA_COLUMNS, extract_buyer_criteria
+
 
 class Confidence(StrEnum):
     HIGH = "HIGH"
@@ -60,6 +62,7 @@ _FIELDS = (
     "garden",
     "garden_legal_status",
     "notes",
+    *(field for field in CRITERIA_COLUMNS if field != "elevator"),
 )
 
 
@@ -113,6 +116,14 @@ def _extract(text: str) -> dict[str, ProposedFact]:
     facts.update(_booleans(normalized, lowered))
     facts.update(_condition(normalized, lowered))
     facts.update(_garden_status(normalized, lowered, facts))
+    # Reuse the shared conservative parser, including elevator conflict/future
+    # guards. Never let the older boolean helper override those protections.
+    facts.pop("elevator", None)
+    secondary, _ = extract_buyer_criteria(_repair_mojibake(text))
+    facts.update({
+        field: _high(value, text, "Explicit secondary listing evidence")
+        for field, value in secondary.items() if field in CRITERIA_COLUMNS
+    })
     return facts
 
 
@@ -259,6 +270,13 @@ def _ambiguities(text: str, facts: dict[str, ProposedFact]) -> set[str]:
         normalized,
     )
     ambiguities = set()
+    secondary, cautions = extract_buyer_criteria(_repair_mojibake(text))
+    ambiguities.update(
+        field for field in CRITERIA_COLUMNS
+        if any(caution.startswith(f"Conflicting {field} evidence") for caution in cautions)
+    )
+    if secondary.get("building_condition") == "mixed":
+        ambiguities.add("building_condition")
     if len(_main_standalone_locations(text)) > 1:
         ambiguities.add("address")
     balcony_negative = re.search(r"\b(?:brak|bez)\s+balkon(?:u|ów)?\b", normalized)
