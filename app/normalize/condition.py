@@ -52,7 +52,7 @@ def classify_property_condition(
     values = set()
     for clause in clauses:
         if re.search(r"\b(?:kuchni\w*|łazienk\w*|dach\w*|elewacj\w*|"
-                     r"klatk\w*|budyn\w*|blok\w*|poddasz\w*|strych\w*|"
+                     r"klatk\w*|budyn\w*|blok\w*|kamienic\w*|poddasz\w*|strych\w*|"
                      r"pokój|sypialni\w*)\b", clause, re.I):
             continue
         if re.search(r"\b(?:nie|bez|planowan\w*|będzie|będą|zostanie|zostaną|gdyby)\b|\?",

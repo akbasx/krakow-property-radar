@@ -52,6 +52,36 @@ def condition_label(condition: PropertyCondition | str | None) -> str:
     }.get(condition, str(condition).replace("_", " ").title())
 
 
+def buyer_criteria_facts(listing) -> list[str]:
+    """Compact explicit secondary evidence; unknown optional fields are omitted."""
+    facts = []
+    if listing.admin_fee_pln_month is not None:
+        facts.append(f"💸 Czynsz {listing.admin_fee_pln_month:g} PLN")
+    floor = f"🏢 Floor {listing.floor}" if listing.floor is not None else ""
+    if floor and listing.total_floors is not None:
+        floor += f"/{listing.total_floors}"
+    elevator = {True: "🛗 Elevator ✅", False: "🛗 Elevator ❌", None: ""}[listing.elevator]
+    if floor or elevator:
+        facts.append(" · ".join(part for part in (floor, elevator) if part))
+    for mode, label in (("tram", "🚋 Tram"), ("rail", "🚆 Rail"), ("bus", "🚌 Bus")):
+        meters = getattr(listing, f"{mode}_meters")
+        minutes = getattr(listing, f"{mode}_minutes")
+        if meters is not None or minutes is not None:
+            distance = f"{meters} m" if meters is not None else f"{minutes} min"
+            facts.append(f"{label} {distance}")
+            break
+    ownership = {
+        "full_ownership": "Full ownership", "cooperative_ownership": "Cooperative ownership",
+        "land_register_stated": "KW stated", "requires_review": "Legal form: review",
+        "other": "Other stated legal form",
+    }.get(listing.ownership_type)
+    if ownership:
+        facts.append(f"📜 {ownership}")
+    if listing.building_condition and listing.building_condition != "unknown":
+        facts.append("🔧 Building " + listing.building_condition.replace("_", " "))
+    return facts
+
+
 def compact_market_context_lines(context: ListingMarketContext | None) -> list[str]:
     """Render coverage-aware context without changing the analytical evidence."""
 

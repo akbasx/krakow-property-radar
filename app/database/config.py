@@ -6,6 +6,7 @@ from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 
 from app.database.models import Base
+from app.normalize.buyer_criteria import CRITERIA_COLUMNS
 
 DEFAULT_DATABASE_URL = "sqlite:///data/property_radar.db"
 
@@ -40,6 +41,7 @@ def _add_missing_listing_columns(engine: Engine) -> None:
         return
     existing = {column["name"] for column in inspect(engine).get_columns("listings")}
     additions = {
+        **CRITERIA_COLUMNS,
         "opportunity_score": "INTEGER",
         "opportunity_tier": "VARCHAR(30)",
         "is_shortlisted": "BOOLEAN",
@@ -55,3 +57,13 @@ def _add_missing_listing_columns(engine: Engine) -> None:
         for name, sql_type in additions.items():
             if name not in existing:
                 connection.execute(text(f"ALTER TABLE listings ADD COLUMN {name} {sql_type}"))
+
+    manual_existing = {
+        column["name"] for column in inspect(engine).get_columns("manual_listing_enrichments")
+    }
+    with engine.begin() as connection:
+        for name, sql_type in {**CRITERIA_COLUMNS, "total_floors": "INTEGER"}.items():
+            if name not in manual_existing:
+                connection.execute(text(
+                    f"ALTER TABLE manual_listing_enrichments ADD COLUMN {name} {sql_type}"
+                ))

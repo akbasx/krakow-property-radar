@@ -11,6 +11,7 @@ from app.monitoring.service import MonitoringResult
 from app.normalize import useful_layout_details
 from app.scoring import BuyerAssessmentService, OpportunityTier
 from app.telegram.presentation import (
+    buyer_criteria_facts,
     compact_market_context_lines,
     condition_label,
     listing_link,
@@ -224,12 +225,7 @@ class TelegramMessageFormatter:
             facts.append("🚗 Parking ❌")
         elif result.filter_result.decision is FilterDecision.REVIEW:
             facts.append("🚗 Parking ❔")
-        if listing.floor is not None:
-            facts.append(f"🏢 Floor {listing.floor}")
-        if listing.elevator is True:
-            facts.append("🛗 Elevator ✅")
-        elif listing.elevator is False:
-            facts.append("🛗 Elevator ❌")
+        facts.extend(buyer_criteria_facts(listing))
         if listing.has_garden is True:
             facts.append("🌿 Garden ✅")
         if listing.has_balcony is True:

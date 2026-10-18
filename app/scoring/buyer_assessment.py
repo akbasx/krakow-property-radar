@@ -16,6 +16,7 @@ from app.location_classification import (
 from app.models.property_listing import PropertyCondition, PropertyListing
 from app.models.search_profile import SearchProfile
 from app.normalize import effective_property_condition
+from app.normalize.buyer_criteria import secondary_effect
 from app.normalize.parking import assess_parking
 from app.scoring.opportunity import OpportunityScore
 
@@ -250,6 +251,11 @@ class BuyerAssessmentService:
 
         if filter_result.decision is FilterDecision.REVIEW:
             positives = [item for item in positives if item != f"{profile_city} location"]
+        if listing.transaction_type.value == "sale":
+            secondary, new_positives, new_cautions = secondary_effect(listing)
+            points += secondary
+            positives.extend(new_positives)
+            cautions.extend(new_cautions)
         personal_score = max(0, min(100, round(points)))
         if (not self.profile or self.profile.parking.required) and (
             parking.available is None

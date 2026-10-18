@@ -7,6 +7,7 @@ from app.analytics import relative_label_text
 from app.recommendations.service import RecommendationCategory
 from app.scoring import RecommendationClass
 from app.telegram.presentation import (
+    buyer_criteria_facts,
     compact_market_context_lines,
     condition_label,
     listing_link,
@@ -160,12 +161,7 @@ def _recommendation_facts(listing) -> str:
         facts.append("🚗 Parking ✅")
     elif listing.has_parking is False:
         facts.append("🚗 Parking ❌")
-    if listing.floor is not None:
-        facts.append(f"🏢 Floor {listing.floor}")
-    if listing.elevator is True:
-        facts.append("🛗 Elevator ✅")
-    elif listing.elevator is False:
-        facts.append("🛗 Elevator ❌")
+    facts.extend(buyer_criteria_facts(listing))
     if listing.has_garden is True:
         facts.append("🌿 Garden ✅")
     if listing.has_balcony is True:
@@ -216,6 +212,7 @@ def format_top20_candidate(candidate, *, rank, total, similar_offer_ids=()):
         ("has_garden", "Garden"), ("has_terrace", "Terrace"), ("has_balcony", "Balcony")
     ) if getattr(listing, field) is True]
     facts.extend(outdoor)
+    facts.extend(buyer_criteria_facts(listing))
     cautions = []
     if listing.city.casefold() not in {"kraków", "krakow"}:
         cautions.append(f"Reported locality outside Kraków: {listing.city}; verify distance/value")

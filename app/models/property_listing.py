@@ -2,8 +2,9 @@
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.location_classification import canonical_city
 
@@ -84,6 +85,21 @@ class PropertyListing(BaseModel):
     floor: int | None = Field(default=None, strict=True)
     total_floors: int | None = Field(default=None, gt=0, strict=True)
     elevator: bool | None = None
+    admin_fee_pln_month: float | None = Field(default=None, ge=0)
+    tram_meters: int | None = Field(default=None, ge=0)
+    tram_minutes: int | None = Field(default=None, ge=0)
+    rail_meters: int | None = Field(default=None, ge=0)
+    rail_minutes: int | None = Field(default=None, ge=0)
+    bus_meters: int | None = Field(default=None, ge=0)
+    bus_minutes: int | None = Field(default=None, ge=0)
+    ownership_type: Literal[
+        "full_ownership", "cooperative_ownership", "land_register_stated",
+        "other", "requires_review", "unknown",
+    ] | None = None
+    building_condition: Literal[
+        "renovated", "good", "mixed", "needs_major_work", "unknown",
+    ] | None = None
+    buyer_criteria_cautions: tuple[str, ...] = ()
 
     has_parking: bool | None = None
     parking_description: str | None = None
@@ -97,6 +113,33 @@ class PropertyListing(BaseModel):
     seller_type: SellerType | None = None
     published_at: datetime | None = None
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @model_validator(mode="before")
+    @classmethod
+    def secondary_facts(cls, value):
+        from app.normalize.buyer_criteria import extract_buyer_criteria
+
+        if not isinstance(value, dict):
+            return value
+        value = dict(value)
+        facts, cautions = extract_buyer_criteria(
+            f"{value.get('title', '')}\n{value.get('description') or ''}"
+        )
+        reviews = list(value.get("buyer_criteria_cautions", ())) + list(cautions)
+        for field, fact in facts.items():
+            if value.get(field) is None:
+                value[field] = fact
+            elif value[field] != fact:
+                reviews.append(f"Conflicting {field} evidence; structured fact retained")
+        value["buyer_criteria_cautions"] = tuple(dict.fromkeys(reviews))
+        return value
+
+    @property
+    def admin_fee_pln_m2(self) -> float | None:
+        return (
+            round(self.admin_fee_pln_month / self.area_m2, 2)
+            if self.admin_fee_pln_month is not None else None
+        )
 
     @field_validator("city")
     @classmethod

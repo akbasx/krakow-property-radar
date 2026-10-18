@@ -12,6 +12,7 @@ from app.database import create_database_engine, initialize_database
 from app.database.models import ListingRecord, ManualListingEnrichment
 from app.manual_enrichment import MANUAL_FIELD_COLUMNS, parking_status_value, save_manual_facts
 from app.models.property_listing import PropertyCondition
+from app.normalize.buyer_criteria import CRITERIA_COLUMNS
 from app.recommendations.followup import _resolve_target
 
 _DATABASE_PATH = Path("data/property_radar.db")
@@ -49,6 +50,18 @@ def _parser() -> argparse.ArgumentParser:
     set_command.add_argument("--terrace", type=_boolean)
     set_command.add_argument("--garden", type=_boolean)
     set_command.add_argument("--garden-legal-status", choices=sorted(_GARDEN_STATUS))
+    for field, sql_type in CRITERIA_COLUMNS.items():
+        if field == "elevator":
+            continue
+        choices = None
+        if field == "ownership_type":
+            choices = ["full_ownership", "cooperative_ownership", "land_register_stated",
+                       "other", "requires_review", "unknown"]
+        elif field == "building_condition":
+            choices = ["renovated", "good", "mixed", "needs_major_work", "unknown"]
+        value_type = str if choices else float if sql_type == "FLOAT" else int
+        set_command.add_argument("--" + field.replace("_", "-"), type=value_type, choices=choices)
+    set_command.add_argument("--total-floors", type=int)
     set_command.add_argument("--notes")
     return parser
 
@@ -144,6 +157,10 @@ def _render(listing, manual) -> str:
             "notes": manual.notes,
         }
     )
+    for field in (*CRITERIA_COLUMNS, "total_floors"):
+        source[field] = getattr(listing, field, None)
+        if manual is not None:
+            verified[field] = getattr(manual, field, None)
     effective = {
         key: verified.get(key) if verified.get(key) is not None else value
         for key, value in source.items()

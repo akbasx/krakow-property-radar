@@ -2,13 +2,17 @@
 
 from datetime import UTC, datetime
 
+from pydantic import TypeAdapter
 from sqlalchemy import inspect, select
 
 from app.database.models import ListingRecord, ManualListingEnrichment
-from app.models.property_listing import PropertyCondition
+from app.models.property_listing import PropertyCondition, PropertyListing
+from app.normalize.buyer_criteria import CRITERIA_COLUMNS
 from app.recommendations.followup import _resolve_target
 
 MANUAL_FIELD_COLUMNS = {
+    **{field: field for field in CRITERIA_COLUMNS},
+    "total_floors": "total_floors",
     "parking": "parking_status",
     "year": "construction_year",
     "address": "address",
@@ -56,6 +60,10 @@ def save_manual_facts(
     for field, value in values.items():
         if field not in MANUAL_FIELD_COLUMNS or value is None:
             continue
+        if field in CRITERIA_COLUMNS or field == "total_floors":
+            value = TypeAdapter(
+                PropertyListing.model_fields[field].rebuild_annotation()
+            ).validate_python(value)
         column = MANUAL_FIELD_COLUMNS[field]
         current = None if manual is None else getattr(manual, column)
         if current is not None and current != value and not allow_overwrite:
@@ -121,4 +129,13 @@ def apply_manual_facts(listing, manual):
         "has_garden": manual.garden if manual.garden is not None else listing.has_garden,
         "garden_legal_status": manual.garden_legal_status,
     }
+    cautions = list(listing.buyer_criteria_cautions)
+    for field in (*CRITERIA_COLUMNS, "total_floors"):
+        value = getattr(manual, field, None)
+        if value is not None:
+            source_value = getattr(listing, field)
+            if source_value is not None and source_value != value:
+                cautions.append(f"Conflicting {field} evidence; manual fact retained")
+            updates[field] = value
+    updates["buyer_criteria_cautions"] = tuple(dict.fromkeys(cautions))
     return listing.model_copy(update=updates)

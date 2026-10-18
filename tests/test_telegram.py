@@ -1106,7 +1106,7 @@ def test_persisted_preview_uses_effective_manual_facts(
     assert "Outdoor-space information unknown" not in output
     assert "Developer standard — interior finishing required" not in output
     assert "• Interior finishing required" in output
-    assert "🚗 Parking ✅ · 🏢 Floor 0\n🛗 Elevator ✅ · 🌿 Garden ✅" in output
+    assert "🚗 Parking ✅ · 🏢 Floor 0 · 🛗 Elevator ✅\n🌿 Garden ✅" in output
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from app.database.models import ListingRecord
 from app.models.property_listing import PropertyListing
+from app.normalize.buyer_criteria import CRITERIA_COLUMNS
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -50,6 +51,8 @@ def update_record_from_listing(record: ListingRecord, listing: PropertyListing) 
     record.longitude = listing.longitude
     record.construction_year = listing.construction_year
     record.condition = listing.condition.value if listing.condition is not None else None
+    for field in CRITERIA_COLUMNS:
+        setattr(record, field, getattr(listing, field))
     record.floor = listing.floor
     record.total_floors = listing.total_floors
     record.has_parking = listing.has_parking
@@ -89,6 +92,7 @@ def record_to_listing(record: ListingRecord) -> PropertyListing:
             "longitude": record.longitude,
             "construction_year": record.construction_year,
             "condition": record.condition,
+            **{field: getattr(record, field) for field in CRITERIA_COLUMNS},
             "floor": record.floor,
             "total_floors": record.total_floors,
             "has_parking": record.has_parking,
