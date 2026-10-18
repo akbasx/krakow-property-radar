@@ -205,7 +205,7 @@ def test_house_plot_is_not_usable_area_and_explicit_contradiction_skips():
     ("Do mieszkania przynależy miejsce postojowe.", "Mieszkanie", True),
     ("Parking: tak", "Mieszkanie", True),
     ("Brak miejsca parkingowego", "Mieszkanie", False),
-    ("Parking: nie", "Dom z garażem", False),
+    ("Parking: nie", "Dom z garażem", None),
 ])
 def test_only_card_local_affirmative_parking(description, title, expected):
     soup = _soup(single=True)
@@ -237,9 +237,9 @@ def test_editorial_statistics_sidebar_navigation_footer_and_other_card_cannot_le
 @pytest.mark.parametrize("text,expected", [
     ("Stan deweloperski", PropertyCondition.DEVELOPER_STANDARD),
     ("Nowe budownictwo", None), ("Nowy dom", None),
-    ("Po remoncie", PropertyCondition.FULLY_RENOVATED),
-    ("Po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
-    ("Gotowe do zamieszkania", PropertyCondition.FULLY_RENOVATED),
+    ("Mieszkanie po remoncie", PropertyCondition.FULLY_RENOVATED),
+    ("Mieszkanie po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
+    ("Gotowe do zamieszkania", None),
     ("Do remontu", PropertyCondition.NEEDS_RENOVATION),
 ])
 def test_shared_corrected_condition_semantics(text, expected):

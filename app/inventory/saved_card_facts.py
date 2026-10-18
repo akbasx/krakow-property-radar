@@ -5,6 +5,7 @@ from datetime import datetime
 
 from bs4 import Tag
 
+from app.enrichment_readiness.rules import normalized_fields
 from app.gmail.parsers.portal_alerts import (
     AREA_PATTERN,
     PRICE_PATTERN,
@@ -12,12 +13,11 @@ from app.gmail.parsers.portal_alerts import (
     parse_floor,
     parse_price,
     parse_rooms,
-    parse_year,
 )
 from app.inventory.models import InventorySeed
 from app.inventory.otodom_html import _city_and_district
-from app.models.property_listing import MarketType, PropertyCondition, PropertyListing
-from app.normalize import classify_property_condition, extract_alert_facts
+from app.models.property_listing import MarketType, PropertyListing
+from app.normalize import extract_alert_facts
 from app.normalize.location import corroborated_street, street_from_field
 
 
@@ -67,7 +67,6 @@ def seed_from_saved_card(
         for match in re.finditer(r"(?<![\d–-])\b(\d+)\s+poko(?:i|je)\b", title, re.I):
             if int(match.group(1)) != rooms:
                 return None, ("conflicting_rooms",)
-    condition = classify_property_condition(f"{title}\n{description}")
     floor_text = card_text(card, "cardPropertyInfoFloor")
     floor = total_floors = None
     if floor_text:
@@ -75,12 +74,6 @@ def seed_from_saved_card(
         floor, total_floors = parse_floor(normalized)
         if floor is None and (match := re.fullmatch(r"Piętro: (\d+)", normalized)):
             floor, total_floors = parse_floor(f"{match.group(1)} piętro")
-    parking = _parking(description)
-    if property_type == "house" and parking is None:
-        if re.search(r"\b(?:bez|brak) garażu\b", title, re.I):
-            parking = False
-        elif re.search(r"\bgaraż w cenie\b|\bdom z garażem\b", title, re.I):
-            parking = True
     outdoors = extract_alert_facts(title)
     # The shared DOM nests a separate advertisement/title span, prose and footer.
     # Read each separately for streets; flattening them consumed the next field.
@@ -100,27 +93,10 @@ def seed_from_saved_card(
                         else MarketType.SECONDARY) if market_match else MarketType.UNKNOWN,
         "price_pln": price, "area_m2": area, "rooms": rooms, "city": city,
         "district": district, "description": f"{location}\n{description}",
-        "floor": floor, "total_floors": total_floors, "construction_year": parse_year(description),
-        "has_parking": parking, "has_garden": outdoors.garden,
+        "floor": floor, "total_floors": total_floors,
+        **normalized_fields(title, description, timestamp.year),
+        "has_garden": outdoors.garden,
         "has_balcony": outdoors.balcony, "has_terrace": outdoors.terrace,
-        "condition": None if condition is PropertyCondition.UNKNOWN else condition,
         "street": street, "fetched_at": timestamp,
     })
     return InventorySeed(listing, timestamp, preserve_existing=True), ()
-
-
-def _parking(text: str) -> bool | None:
-    negative = re.search(
-        r"\b(?:brak|bez)\s+(?:przynależnego\s+)?miejsca\s+(?:parkingowego|postojowego)\b",
-        text, re.I,
-    )
-    structured = re.search(r"\b(?:miejsce parkingowe|parking|garaż)\s*:\s*(tak|nie|brak)\b",
-                           text, re.I)
-    positive = re.search(
-        r"\b(?:do mieszkania przynależy miejsce (?:parkingowe|postojowe)|"
-        r"miejsce (?:parkingowe|postojowe) (?:w cenie|przynależne)|"
-        r"przynależne miejsce (?:parkingowe|postojowe))\b", text, re.I,
-    )
-    if negative or (structured and structured.group(1).casefold() in {"nie", "brak"}):
-        return False
-    return True if positive or structured else None

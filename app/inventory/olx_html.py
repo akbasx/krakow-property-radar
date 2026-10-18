@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.enrichment_readiness.rules import normalized_fields
 from app.inventory.models import InventorySeed
 from app.inventory.otodom_html import _canonical_id as otodom_canonical_id
 from app.inventory.otodom_html import _canonical_url as canonical_otodom_url
@@ -170,6 +171,7 @@ def _parse_card(
             "city": city,
             "district": district,
             "description": location,
+            **normalized_fields(title, "", observed_at.year),
             "fetched_at": observed_at,
         }
     )

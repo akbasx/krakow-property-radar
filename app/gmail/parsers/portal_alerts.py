@@ -2,16 +2,19 @@
 # ruff: noqa: E501
 
 import base64
+import copy
 import re
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from urllib.parse import urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.enrichment_readiness.rules import normalized_fields
 from app.gmail.models import NormalizedEmail
 from app.models.property_listing import PropertyListing, PropertyType
-from app.normalize import classify_property_condition, extract_alert_facts
+from app.normalize import extract_alert_facts
 from app.normalize.location import street_from_field
 
 SPACE_PATTERN = re.compile(r"[\s\u00a0\u202f]+")
@@ -27,6 +30,21 @@ FLOOR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 YEAR_PATTERN = re.compile(r"rok\s+budowy\s*:\s*(\d{4})", re.IGNORECASE)
+
+
+def offer_text(card: Tag) -> str:
+    """Keep offer block boundaries and inline label/value pairs for evidence.
+
+    Work on a copy: identity/core parsing keeps the original authorized card.
+    Separate price and description blocks so a property price is not a garage quote.
+    """
+    bounded = copy.deepcopy(card)
+    for node in bounded.select("script, style, nav, footer, header, aside, template"):
+        node.decompose()
+    for node in bounded.select("p, div, li, tr, dl, h1, h2, h3, section, br"):
+        node.insert_before("\n")
+        node.append("\n")
+    return bounded.get_text(" ", strip=False)
 
 
 def sender_is(email: NormalizedEmail, address: str) -> bool:
@@ -142,6 +160,7 @@ def listing_from_card(
     card_text: str,
     email: NormalizedEmail,
     street_fields: tuple[str, ...] = (),
+    card: Tag | None = None,
 ) -> PropertyListing | None:
     """Build only complete shared-model listings; never fabricate missing facts."""
 
@@ -159,8 +178,9 @@ def listing_from_card(
         candidates = [item for item in candidates if item.casefold() != city.casefold()]
         district = candidates[-1] if candidates else None
     floor, total_floors = parse_floor(card_text)
-    condition = classify_property_condition(f"{title} {card_text}")
     facts = extract_alert_facts(f"{title} {card_text}")
+    evidence_text = offer_text(card) if card is not None else card_text
+    optional = normalized_fields(title, evidence_text, (email.sent_at or datetime.now(UTC)).year)
     # Location and title are separate source fields. Whole-card text repeats
     # the title and appends locality/price/parameters, so it is not an address.
     streets = {value for field in (location, title, *street_fields)
@@ -179,14 +199,11 @@ def listing_from_card(
         "rooms": rooms,
         "city": city,
         "district": district,
-        "description": f"{location}\n{card_text}",
+        "description": f"{location}\n{evidence_text}",
         "street": street,
         "floor": floor,
         "total_floors": total_floors,
-        "construction_year": parse_year(card_text),
-        "condition": None if condition.value == "unknown" else condition,
-        "has_parking": facts.parking,
-        "parking_description": facts.parking_evidence,
+        **optional,
         "has_garden": facts.garden,
         "has_balcony": facts.balcony,
         "has_terrace": facts.terrace,

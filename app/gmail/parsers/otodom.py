@@ -1,14 +1,17 @@
 """Parse property cards contained in authorized Otodom saved-search emails."""
 
 import re
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 
 from bs4 import BeautifulSoup, Tag
 
+from app.enrichment_readiness.rules import normalized_fields
 from app.gmail.models import NormalizedEmail
+from app.gmail.parsers.portal_alerts import offer_text
 from app.models.property_listing import PropertyListing, PropertyType
-from app.normalize import classify_property_condition, extract_alert_facts
+from app.normalize import extract_alert_facts
 from app.sources.otodom import SPACE_PATTERN
 from app.sources.otodom import build_otodom_fallback_identity as _fallback_identity
 from app.sources.otodom import normalize_text as _normalized_text
@@ -109,7 +112,8 @@ def _parse_card(
     identity = _fallback_identity(property_type, title, location, area, rooms)
     card_text = card.get_text(" ", strip=True)
     facts = extract_alert_facts(f"{title} {card_text}")
-    condition = classify_property_condition(f"{title} {card_text}")
+    evidence_text = offer_text(card)
+    optional = normalized_fields(title, evidence_text, (email.sent_at or datetime.now(UTC)).year)
     listing_data = {
         "source": "otodom",
         "source_listing_id": identity,
@@ -122,10 +126,8 @@ def _parse_card(
         "area_m2": float(area),
         "rooms": rooms,
         "city": city,
-        "description": f"{location}\n{card_text}",
-        "condition": None if condition.value == "unknown" else condition,
-        "has_parking": facts.parking,
-        "parking_description": facts.parking_evidence,
+        "description": f"{location}\n{evidence_text}",
+        **optional,
         "has_garden": facts.garden,
         "has_balcony": facts.balcony,
         "has_terrace": facts.terrace,

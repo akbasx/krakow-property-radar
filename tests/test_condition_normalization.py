@@ -9,10 +9,10 @@ from app.normalize import classify_property_condition, effective_property_condit
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("po remoncie", PropertyCondition.FULLY_RENOVATED),
+        ("mieszkanie po remoncie", PropertyCondition.FULLY_RENOVATED),
         ("wyremontowane mieszkanie", PropertyCondition.FULLY_RENOVATED),
-        ("gotowe do zamieszkania", PropertyCondition.FULLY_RENOVATED),
-        ("wysoki standard", PropertyCondition.MODERN),
+        ("gotowe do zamieszkania", PropertyCondition.UNKNOWN),
+        ("mieszkanie: wysoki standard", PropertyCondition.MODERN),
         ("nowe mieszkanie", PropertyCondition.UNKNOWN),
         ("stan deweloperski", PropertyCondition.DEVELOPER_STANDARD),
         ("w stanie deweloperskim", PropertyCondition.DEVELOPER_STANDARD),
@@ -20,13 +20,13 @@ from app.normalize import classify_property_condition, effective_property_condit
         ("nowe mieszkanie do wykończenia", PropertyCondition.DEVELOPER_STANDARD),
         ("nowe budownictwo, rok budowy 2026", PropertyCondition.UNKNOWN),
         ("rynek pierwotny", PropertyCondition.UNKNOWN),
-        ("po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
+        ("mieszkanie po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
         ("do remontu", PropertyCondition.NEEDS_RENOVATION),
         ("do generalnego remontu", PropertyCondition.NEEDS_RENOVATION),
-        ("poddasze do adaptacji", PropertyCondition.NEEDS_RENOVATION),
-        ("stan surowy", PropertyCondition.NEEDS_RENOVATION),
-        ("stan surowy otwarty", PropertyCondition.NEEDS_RENOVATION),
-        ("stan surowy zamknięty", PropertyCondition.NEEDS_RENOVATION),
+        ("poddasze do adaptacji", PropertyCondition.UNKNOWN),
+        ("stan surowy", PropertyCondition.UNKNOWN),
+        ("stan surowy otwarty", PropertyCondition.UNKNOWN),
+        ("stan surowy zamknięty", PropertyCondition.UNKNOWN),
     ],
 )
 def test_explicit_polish_condition_phrases(text: str, expected: PropertyCondition) -> None:

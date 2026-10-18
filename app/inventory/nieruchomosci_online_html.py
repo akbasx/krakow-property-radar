@@ -21,7 +21,6 @@ from app.gmail.parsers.portal_alerts import parse_area, parse_rooms
 from app.inventory.models import InventorySeed
 from app.inventory.saved_card_facts import seed_from_saved_card
 from app.models.property_listing import PropertyType
-from app.normalize import extract_alert_facts
 from app.normalize.location import street_from_field
 
 _CARD = ".column-container > div.tile.tile-tile[data-id]"
@@ -171,13 +170,6 @@ def _parse_card(card, url, identity, page_type, timestamp):
     # The shared free-text street regex may consume narrative after an address.
     # This source has a dedicated address-bearing title, so use that evidence only.
     updates = {"street": street_from_field(title)}
-    # In these titles "Mieszkanie/Dom z ..." is explicit property-specific
-    # evidence. Nearby/agency/description parking mentions are not confirmation.
-    if re.search(r"\b(?:mieszkanie|apartament|dom)\s+z\s+"
-                 r"(?:miejscem (?:parkingowym|postojowym)|garażem)\b", title, re.I):
-        facts = extract_alert_facts(title)
-        if seed.listing.has_parking is None:
-            updates.update(has_parking=facts.parking, parking_description=facts.parking_evidence)
     return replace(seed, listing=seed.listing.model_copy(update=updates)), ()
 
 

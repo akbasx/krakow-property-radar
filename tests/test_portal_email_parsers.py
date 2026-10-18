@@ -144,7 +144,7 @@ def test_shared_alert_parser_normalizes_explicit_major_work_condition() -> None:
             subject=f"1 nowe ogłoszenie [{KRAKOW}]",
             html=portal_card(
                 url,
-                title="Dom stan surowy zamknięty",
+                title="Dom do remontu",
                 location=f"Rząska, {MALOPOLSKIE}",
                 price=f"890 000 {ZL}",
                 details=f"120 {M2} | 4 pokoje",
@@ -181,15 +181,16 @@ def test_shared_alert_parser_enriches_only_explicit_card_facts() -> None:
             subject=f"1 nowe ogłoszenie [{KRAKOW}]",
             html=portal_card(
                 url,
-                title="Po generalnym remoncie, ul. Testowa",
+                title="Mieszkanie po generalnym remoncie, ul. Testowa",
                 location=f"{KRAKOW}, {MALOPOLSKIE}",
                 price=f"700 000 {ZL}",
                 details=f"60 {M2} | 3 pokoje | miejsce postojowe | balkon | taras | Rok budowy: 2021 | osobna kuchnia | winda",
             ),
         )
     )[0]
-    assert listing.has_parking is True
-    assert listing.parking_description == "miejsce postojowe"
+    # An unqualified parking mention does not establish property attachment.
+    assert listing.has_parking is None
+    assert listing.parking_description is None
     assert (listing.has_balcony, listing.has_terrace) == (True, True)
     assert listing.construction_year == 2021
     assert listing.condition is PropertyCondition.FULLY_RENOVATED

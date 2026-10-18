@@ -52,7 +52,7 @@ def test_numeric_floor_negative_elevator_and_silence(tmp_path: Path) -> None:
 
 
 def test_parking_and_condition_mappings_are_explicit(tmp_path: Path) -> None:
-    no_parking = _proposal(tmp_path, "Bez miejsca parkingowego. Po generalnym remoncie.")
+    no_parking = _proposal(tmp_path, "Bez miejsca parkingowego. Mieszkanie po generalnym remoncie.")
     needs_work = _proposal(tmp_path, "Wymaga remontu.")
 
     assert no_parking.facts["parking"].value == "not_available"

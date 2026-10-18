@@ -174,8 +174,8 @@ def test_listing_parking_evidence_only(title, description, parking):
 @pytest.mark.parametrize("text,condition", [
     ("Nowe mieszkanie, rok budowy: 2026", None),
     ("W stanie deweloperskim", PropertyCondition.DEVELOPER_STANDARD),
-    ("Po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
-    ("Gotowe do zamieszkania", PropertyCondition.FULLY_RENOVATED),
+    ("Mieszkanie po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
+    ("Gotowe do zamieszkania", None),
     ("Do remontu", PropertyCondition.NEEDS_RENOVATION),
 ])
 def test_shared_condition_classifier(text, condition):

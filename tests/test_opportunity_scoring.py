@@ -251,7 +251,7 @@ def test_major_work_condition_remains_low_priority_despite_large_area(
 ) -> None:
     assessor = BuyerAssessmentService()
     listing = listing_factory(
-        title="Dom stan surowy zamknięty",
+        title="Dom do remontu",
         city="Włosań",
         district=None,
         price_pln=890_000,

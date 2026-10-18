@@ -1,5 +1,6 @@
 """Local-only Otodom HTML snapshot parsing and seeded import tests."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +16,53 @@ from app.models.property_listing import PropertyType
 from app.monitoring import import_otodom_html
 
 OBSERVED_AT = datetime(2026, 9, 17, 10, 0, tzinfo=UTC)
+
+
+def embedded(items):
+    data = {"props": {"pageProps": {"data": {"searchAds": {"items": items}}}}}
+    return '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(data) + '</script>'
+
+
+def test_embedded_offer_description_requires_exact_visible_url_and_title():
+    html = page(card())
+    item = {"slug": "przykladowe-IDabc123", "title": "Przykładowe mieszkanie w Dębnikach",
+            "shortDescription": "Mieszkanie po generalnym remoncie. Budynek z roku 2018. "
+                                "Do mieszkania przynależy miejsce postojowe"}
+    parser = OtodomHtmlSnapshotParser()
+    baseline = parser.parse_html(html, observed_at=OBSERVED_AT).seeds[0]
+    seed = parser.parse_html(html + embedded([item]), observed_at=OBSERVED_AT).seeds[0]
+    assert seed.listing.has_parking is True
+    assert seed.listing.construction_year == 2018
+    assert seed.listing.condition.value == "fully_renovated"
+    assert item["shortDescription"] in seed.listing.description
+    assert seed.listing.source_listing_id == baseline.listing.source_listing_id
+    assert seed.alternate_source_listing_ids == baseline.alternate_source_listing_ids
+    for change in ({"title": "Different offer"}, {"slug": "other-IDother"}):
+        result = parser.parse_html(html + embedded([item | change]), observed_at=OBSERVED_AT)
+        listing = result.seeds[0].listing
+        assert listing.has_parking is listing.construction_year is listing.condition is None
+
+
+def test_conflicting_or_unbound_embedded_descriptions_do_not_supply_facts():
+    item = {"slug": "przykladowe-IDabc123", "title": "Przykładowe mieszkanie w Dębnikach",
+            "shortDescription": "Parking w cenie"}
+    parser = OtodomHtmlSnapshotParser()
+    for items in ([item, item | {"shortDescription": "Parking: nie"}],
+                  [{"shortDescription": "Parking w cenie"}]):
+        result = parser.parse_html(page(card()) + embedded(items), observed_at=OBSERVED_AT)
+        listing = result.seeds[0].listing
+        assert listing.has_parking is None
+
+
+def test_embedded_description_of_different_unit_area_cannot_supply_optional_facts():
+    item = {"slug": "przykladowe-IDabc123", "title": "Przykładowe mieszkanie w Dębnikach",
+            "shortDescription": "Mieszkanie o powierzchni 55 m2 po generalnym remoncie. "
+                                "Rok budowy: 2018. Parking w cenie"}
+    listing = OtodomHtmlSnapshotParser().parse_html(
+        page(card()) + embedded([item]), observed_at=OBSERVED_AT,
+    ).seeds[0].listing
+    assert listing.has_parking is listing.construction_year is listing.condition is None
+    assert listing.area_m2 == 78.5
 
 
 def card(

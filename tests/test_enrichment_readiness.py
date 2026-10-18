@@ -171,18 +171,15 @@ def test_future_delivery_explicit_metadata():
         ("Stan deweloperski", "developer_standard"),
         ("Mieszkanie w stanie developerskim", "developer_standard"),
         ("Nowe mieszkanie do wykończenia", "developer_standard"),
-        ("Po generalnym remoncie", "fully_renovated"),
+        ("Mieszkanie po generalnym remoncie", "fully_renovated"),
         ("Mieszkanie wyremontowane", "fully_renovated"),
-        ("Gotowe do zamieszkania", "fully_renovated"),
-        ("Bardzo dobry stan", "fully_renovated"),
         ("Do remontu", "needs_renovation"),
         ("Wymaga remontu", "needs_renovation"),
-        ("Stan surowy zamknięty", "needs_renovation"),
-        ("Wysoki standard", "modern"),
+        ("Mieszkanie: wysoki standard", "modern"),
         ("Developer standard", "developer_standard"),
-        ("Fully renovated", "fully_renovated"),
+        ("Apartment fully renovated", "fully_renovated"),
         ("Needs renovation", "needs_renovation"),
-        ("Modern interior", "modern"),
+        ("Apartment modern interior", "modern"),
     ],
 )
 def test_explicit_condition(text, value):
@@ -195,6 +192,11 @@ def test_explicit_condition(text, value):
     "text",
     [
         "New build",
+        "Gotowe do zamieszkania",
+        "Bardzo dobry stan",
+        "Stan surowy zamknięty",
+        "Wysoki standard",
+        "Po generalnym remoncie",
         "Nowe mieszkanie",
         "Rynek pierwotny",
         "Nie wymaga remontu",
@@ -220,8 +222,8 @@ def test_condition_traps(text):
     [
         ("Parking w cenie. Brak miejsca postojowego", "parking"),
         ("Rok budowy: 2010. Wybudowany w 2011", "year"),
-        ("Stan deweloperski. Gotowe do zamieszkania", "condition"),
-        ("Po generalnym remoncie. Do remontu", "condition"),
+        ("Stan deweloperski. Mieszkanie po remoncie", "condition"),
+        ("Mieszkanie po generalnym remoncie. Do remontu", "condition"),
     ],
 )
 def test_disagreeing_evidence_never_picks_first_match(text, field):
@@ -525,8 +527,8 @@ def test_saved_otodom_olx_title_evidence_uses_existing_adapter(tmp_path, source)
     entry = {"kind": "saved_results", "source": source, "path": html.name}
     report = analyze(db, as_of_year=2026, evidence_manifest=manifest(tmp_path, [entry]))
     assert report["local_evidence_diagnostics"][0]["matched_listings"] == 1
-    # 'z garażem' without adjacency to the unit is intentionally ambiguous.
-    assert report["summary"]["dispositions"]["PROPOSE"] == 0
+    # Intervening room counts do not change explicit attachment to this unit.
+    assert report["summary"]["proposals"]["parking"] == 1
     html.write_text(page(card(title="Mieszkanie z garażem, 3 pokoje")), encoding="utf-8")
     report = analyze(db, as_of_year=2026, evidence_manifest=manifest(tmp_path, [entry]))
     assert report["summary"]["proposals"]["parking"] == 1

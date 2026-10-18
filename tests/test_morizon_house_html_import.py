@@ -90,7 +90,7 @@ def test_incomplete_house_is_skipped(field):
     ("Dom z garażem", "", True), ("Dom, garaż w cenie", "", True),
     ("Dom - garaż", "W pobliżu parking i garaż do wynajęcia.", None),
     ("Dom", "Miejsce parkingowe: tak", True),
-    ("Dom z garażem", "Brak miejsca parkingowego", False),
+    ("Dom z garażem", "Brak miejsca parkingowego", None),
     ("Dom", "Parking: -", None),
 ])
 def test_house_parking_is_card_specific(title, description, parking):
@@ -101,7 +101,7 @@ def test_house_parking_is_card_specific(title, description, parking):
 @pytest.mark.parametrize("text,condition", [
     ("Nowy dom, rok budowy: 2026", None),
     ("W stanie deweloperskim", PropertyCondition.DEVELOPER_STANDARD),
-    ("Po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
+    ("Mieszkanie po generalnym remoncie", PropertyCondition.FULLY_RENOVATED),
     ("Do remontu", PropertyCondition.NEEDS_RENOVATION),
 ])
 def test_house_shared_condition_semantics(text, condition):

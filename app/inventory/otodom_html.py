@@ -5,6 +5,7 @@ does not request Otodom, follow links, resolve tracking URLs, or paginate.
 """
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.enrichment_readiness.rules import normalized_fields
 from app.inventory.models import InventorySeed
 from app.location_classification import canonical_city
 from app.models.property_listing import MarketType, PropertyListing, PropertyType
@@ -94,6 +96,7 @@ class OtodomHtmlSnapshotParser:
         property_type = self.property_type or _document_property_type(soup)
         transaction_type = self.transaction_type or _document_transaction_type(soup)
         cards = _find_cards(soup)
+        descriptions = _saved_descriptions(soup)
         seeds: list[InventorySeed] = []
         seen: set[str] = set()
         duplicates = failures = 0
@@ -103,6 +106,7 @@ class OtodomHtmlSnapshotParser:
                 property_type=property_type,
                 transaction_type=transaction_type,
                 observed_at=timestamp,
+                descriptions=descriptions,
             )
             if listing is None:
                 failures += 1
@@ -114,7 +118,7 @@ class OtodomHtmlSnapshotParser:
             fallback_id = build_otodom_fallback_identity(
                 listing.property_type,
                 listing.title,
-                listing.description or listing.city,
+                _location(card),
                 Decimal(str(listing.area_m2)),
                 listing.rooms,
             )
@@ -152,6 +156,7 @@ def _parse_card(
     property_type: PropertyType | None,
     transaction_type: str | None,
     observed_at: datetime,
+    descriptions: dict | None = None,
 ) -> PropertyListing | None:
     explicit_property_type = _property_type_value(
         card.get("data-property-type") or card.get("data-estate-type")
@@ -194,6 +199,22 @@ def _parse_card(
     )
     source_listing_id = canonical_id or _canonical_url_identity(url) or fallback_id
     market_type = _market_type_value(card.get("data-market-type"))
+    description = ""
+    entry = (descriptions or {}).get(url)
+    if entry and entry[0] == title:
+        description = entry[1]
+    # Observed snippets sometimes describe a different apartment area than the
+    # visible card (55 versus 63 m2). Do not borrow optional facts from that unit.
+    for match in re.finditer(
+        r"\b(?:mieszkan\w*|apartament\w*)\s+(?:o\s+)?powierzchni\s+"
+        r"(?:użytkowej\s+)?(\d+(?:[.,]\d+)?)\s*m(?:2|²|&sup2;?)", description, re.I,
+    ):
+        if abs(Decimal(match[1].replace(",", ".")) - area) > Decimal("0.5"):
+            description = ""
+            break
+    facts = normalized_fields(title, description, observed_at.year)
+    if descriptions is not None and url in descriptions and entry is None:
+        facts = normalized_fields("", "", observed_at.year)
     return PropertyListing.model_validate(
         {
             "source": "otodom",
@@ -208,16 +229,49 @@ def _parse_card(
             "rooms": rooms,
             "city": city,
             "district": district,
-            "description": location,
-            "has_parking": None,
+            "description": f"{location}\n{description}" if description else location,
+            **facts,
             "has_garden": None,
             "has_balcony": None,
             "has_terrace": None,
-            "construction_year": None,
-            "condition": None,
             "fetched_at": observed_at,
         }
     )
+
+
+def _saved_descriptions(soup: BeautifulSoup) -> dict:
+    """Only the observed local searchAds path, bound to visible URL AND title.
+
+    Ignore advertising tags, related ads, agency copy and planned delivery fields.
+    Conflicting duplicate snippets cannot supply optional facts.
+    """
+    node = soup.find("script", id="__NEXT_DATA__", type="application/json")
+    if node is None:
+        return {}
+    try:
+        items = json.loads(node.string or "")["props"]["pageProps"]["data"]["searchAds"]["items"]
+    except (ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(items, list):
+        return {}
+    result = {}
+    for item in items:
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(k), str) for k in ("slug", "title", "shortDescription")
+        ):
+            continue
+        slug = item["slug"]
+        if not re.fullmatch(r"[\w-]+-ID[A-Za-z0-9]+", slug):
+            continue
+        url = _canonical_url("/pl/oferta/" + slug)
+        # Canonical visible URLs can retain .html; bind both exact route variants.
+        value = (normalize_text(item["title"]), item["shortDescription"])
+        for key in (url, url + ".html"):
+            if key in result and result[key] != value:
+                result[key] = None
+            else:
+                result[key] = value
+    return result
 
 
 def _listing_link(card: Tag) -> Tag | None:

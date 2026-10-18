@@ -6,12 +6,11 @@ It performs no URL access, browser automation, network request, or persistence.
 
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
 from bs4 import BeautifulSoup
-
-from app.normalize.condition import developer_standard_match
 
 
 class Confidence(StrEnum):
@@ -215,23 +214,10 @@ def _booleans(text: str, lowered: str) -> dict[str, ProposedFact]:
 
 
 def _condition(text: str, lowered: str) -> dict[str, ProposedFact]:
-    if match := developer_standard_match(text):
-        return {"condition": _high(
-            "developer_standard", _excerpt(text, match.span()), "Explicit condition"
-        )}
-    patterns = (
-        (
-            "fully_renovated",
-            r"\b(?:po\s+(?:generalnym\s+)?remoncie|[\u015bs]wie[\u017cz]o\s+po\s+remoncie)\b",
-        ),
-        ("fully_renovated", r"\bgotow\w*\s+do\s+zamieszkania\b"),
-        ("needs_renovation", r"\b(?:do\s+(?:generalnego\s+)?remontu|wymaga\s+remontu)\b"),
-        ("modern", r"\b(?:bardzo\s+dobry|nowoczesne)\b"),
-    )
-    for value, pattern in patterns:
-        if match := re.search(pattern, lowered):
-            return {"condition": _high(value, _excerpt(text, match.span()), "Explicit condition")}
-    return {}
+    from app.enrichment_readiness.rules import normalized_fields
+
+    value = normalized_fields("", text, datetime.now(UTC).year)["condition"]
+    return {"condition": _high(value, text, "Explicit condition")} if value else {}
 
 
 def _garden_status(

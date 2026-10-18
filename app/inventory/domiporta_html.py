@@ -15,10 +15,9 @@ from bs4 import BeautifulSoup, Tag
 
 from app.gmail.parsers.portal_alerts import AREA_PATTERN, PRICE_PATTERN, parse_area, parse_price
 from app.inventory.models import InventorySeed
-from app.inventory.saved_card_facts import _parking, seed_from_saved_card
+from app.inventory.saved_card_facts import seed_from_saved_card
 from app.location_classification import canonical_city
 from app.models.property_listing import PropertyType
-from app.normalize import extract_alert_facts
 from app.normalize.location import corroborated_street
 
 _OFFER = re.compile(
@@ -28,10 +27,6 @@ _OFFER = re.compile(
 _UNIT = re.compile(r"/nowe/ogloszenie/[a-z0-9]+(?:[-_][a-z0-9]+)*_([1-9][0-9]{0,11})")
 _HOSTS = {"domiporta.pl", "www.domiporta.pl"}
 _FORBIDDEN = ["nav", "footer", "aside", "header", "script", "style", "form", "template"]
-_PARKING_CONTEXT = re.compile(
-    r"\b(?:w pobliżu|w okolicy|obok|nieopodal|sąsiedztw\w*|ogólnodostępn\w*|"
-    r"publiczn\w*|agencj\w*|biur[ao]|dla klientów)\b", re.I,
-)
 
 
 def canonical_domiporta_url(raw: str) -> str | None:
@@ -269,22 +264,6 @@ def _parse_card(card, page_type, timestamp):
     )
     if seed is None:
         return None, errors, identity
-    # Shared parking patterns are deliberately narrower than generic mentions.
-    # A title clause 'z ... garażem/miejscem parkingowym' describes this offer;
-    # nearby amenities, public parking and agency copy are never affirmative.
-    affirmative = re.search(
-        r"\bz\s+(?:(?:dużym|własnym|prywatnym)\s+)?"
-        r"(?:garażem|miejscem (?:parkingowym|postojowym))\b", title, re.I,
-    )
-    if _PARKING_CONTEXT.search(title):
-        affirmative = None
-    evidence = [part for part in re.split(r"(?<=[.!?;])\s+|\n", description)
-                if not _PARKING_CONTEXT.search(part)]
-    parking_values = {_parking(part) for part in evidence} - {None}
-    parking = next(iter(parking_values)) if len(parking_values) == 1 else None
-    facts = extract_alert_facts(affirmative[0]) if affirmative else None
-    if not parking_values and facts:
-        parking = facts.parking
     street = corroborated_street(description, location) or seed.listing.street
     if street:
         # Saved snippets can end midway through an address or concatenate the
@@ -294,7 +273,5 @@ def _parse_card(card, page_type, timestamp):
             r"\b(?:mieszkanie|dom|sprzedaż|położon\w*|zlokalizowan\w*)\b", street, re.I,
         ):
             street = None
-    updates = {"has_parking": parking,
-               "parking_description": facts.parking_evidence if facts and parking else None,
-               "description": f"{location}\n{description}", "street": street}
+    updates = {"description": f"{location}\n{description}", "street": street}
     return replace(seed, listing=seed.listing.model_copy(update=updates)), (), identity

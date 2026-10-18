@@ -249,6 +249,11 @@ def test_evidence_quality_rules(scope, count, expected) -> None:
 def test_cli_is_read_only_and_does_not_touch_scoring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is not None else NOW.replace(tzinfo=None)
+
     engine = create_database_engine(f"sqlite:///{tmp_path / 'benchmark.db'}")
     initialize_database(engine)
     repository = ListingRepository(sessionmaker(engine, expire_on_commit=False))
@@ -265,6 +270,7 @@ def test_cli_is_read_only_and_does_not_touch_scoring(
         )
     monkeypatch.setattr(market_benchmark.Path, "is_file", lambda self: True)
     monkeypatch.setattr(market_benchmark, "create_database_engine", lambda *args: engine)
+    monkeypatch.setattr(market_benchmark, "datetime", FixtureClock)
 
     assert market_benchmark.main(["--limit", "2"]) == 0
 

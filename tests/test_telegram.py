@@ -478,7 +478,7 @@ def test_formatter_shows_low_priority_buyer_fit_for_major_work(
     listing_factory: Callable[..., PropertyListing],
 ) -> None:
     listing = listing_factory(
-        title="Dom stan surowy zamknięty",
+        title="Dom do remontu",
         city="Włosań",
         district=None,
         price_pln=890_000,

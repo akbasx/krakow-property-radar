@@ -59,7 +59,17 @@ def validate_review(entry):
             raise data.Stop("Parking fact/payment metadata missing")
         if any(e["extraction_rule"] != "parking.offer_attached" for e in high):
             raise data.Stop("Parking is not property-attached evidence")
-    elif field == "year":
+        if update := entry.get("parking_description_update"):
+            quote = "\n".join(dict.fromkeys(e["excerpt"] for e in high))
+            if (
+                set(update) != {"expected_old", "new"}
+                or not missing(update["expected_old"])
+                or update["new"] != quote
+            ):
+                raise data.Stop("Parking metadata must preserve the exact reviewed quote")
+    elif entry.get("parking_description_update"):
+        raise data.Stop("Parking metadata requires a reviewed parking fact")
+    if field == "year":
         year = entry["proposed_value"]
         if (
             type(year) is not int
@@ -72,9 +82,9 @@ def validate_review(entry):
             )
         ):
             raise data.Stop("Construction year semantics invalid")
-    elif entry["proposed_value"] not in CONDITIONS or any(
+    elif field == "condition" and (entry["proposed_value"] not in CONDITIONS or any(
         e["extraction_rule"] != "condition.explicit_phrase" for e in high
-    ):
+    )):
         raise data.Stop("Condition semantics invalid")
     evidence = entry["evidence_state_guard"]
     manual = entry["manual_state_guard"]
@@ -132,20 +142,27 @@ def validate_rule(entry):
         raise data.Stop("Executable entry differs from reviewed row")
 
 
-def validate_entries(entries):
-    if len(entries) != 73 or len({(e["listing_id"], e["field"]) for e in entries}) != 73:
+def validate_entries(
+    entries, *, review_sha256=None, required_count=73, expected_counts=None,
+):
+    review_sha256 = REVIEW_ENTRIES_SHA256 if review_sha256 is None else review_sha256
+    expected_counts = COUNTS if expected_counts is None else expected_counts
+    if (
+        not entries or len(entries) != required_count
+        or len({(e["listing_id"], e["field"]) for e in entries}) != required_count
+    ):
         raise data.Stop("Executable count mismatch")
     for entry in entries:
         validate_rule(entry)
-    if data.digest([e["review"] for e in entries]) != REVIEW_ENTRIES_SHA256:
-        raise data.Stop("Executable rows differ from the exact sealed 73-row review")
-    if {f: sum(e["review"]["field"] == f for e in entries) for f in FIELDS} != COUNTS:
+    if data.digest([e["review"] for e in entries]) != review_sha256:
+        raise data.Stop("Executable rows differ from the exact sealed review")
+    if {f: sum(e["review"]["field"] == f for e in entries) for f in FIELDS} != expected_counts:
         raise data.Stop("Executable field counts mismatch")
 
 
-def revalidate(connection, entries, evidence_paths=()):
+def revalidate(connection, entries, evidence_paths=(), **review_scope):
     """Any drift aborts all rows. No skip/already-correct conversion."""
-    validate_entries(entries)
+    validate_entries(entries, **review_scope)
     listings = {r["id"]: r for r in data.rows(connection, "listings")}
     manual = {r["listing_id"]: r for r in data.rows(connection, "manual_listing_enrichments")}
     memberships = sorted(
@@ -156,6 +173,12 @@ def revalidate(connection, entries, evidence_paths=()):
     result = []
     for entry in entries:
         review = entry["review"]
+        for evidence in review["evidence"]:
+            reference = evidence.get("details", {})
+            if reference.get("file") and (
+                data.file_hash(reference["file"]) != reference.get("sha256")
+            ):
+                raise data.Stop("Reviewed local evidence file drift")
         row = listings.get(entry["listing_id"])
         if (
             not row
@@ -218,7 +241,8 @@ def revalidate(connection, entries, evidence_paths=()):
 
 def derived_state(connection, entries, profile_path, scored_at):
     updates, diagnostics = data.derived_state(
-        connection, entries, profile_path, scored_at, score_fields=set(FIELDS.values())
+        connection, _with_parking_quotes(entries), profile_path, scored_at,
+        score_fields=set(FIELDS.values()),
     )
     rows = {r["id"]: r for r in data.rows(connection, "listings")}
     # Do not refresh timestamps or rewrite serialization alone when scores are unchanged.
@@ -246,16 +270,53 @@ def derived_state(connection, entries, profile_path, scored_at):
     return changed, diagnostics
 
 
-def correction_engine(path, entries, derived, baseline, expected=None, fault=lambda _: None):
-    validate_entries(entries)
+def _with_parking_quotes(entries):
+    """Optional missing quote metadata, sealed with its reviewed parking fact."""
+    result = []
+    for entry in entries:
+        validate_rule(entry)
+        result.append(entry)
+        if update := entry["review"].get("parking_description_update"):
+            result.append(entry | {"field": "parking_description", **{
+                "expected_old": update["expected_old"], "new": update["new"],
+            }})
+    return result
+
+
+def _validate_executable(entry):
+    if entry["field"] == "parking_description":
+        review = entry["review"]
+        update = review.get("parking_description_update", {})
+        if (
+            review["field"] != "parking"
+            or entry["expected_old"] != update.get("expected_old")
+            or entry["new"] != update.get("new")
+        ):
+            raise data.Stop("Unreviewed parking quote mutation")
+        entry = entry | {"field": "has_parking", "expected_old": review["expected_current_value"],
+                         "new": review["proposed_value"]}
+    validate_rule(entry)
+
+
+def correction_engine(
+    path, entries, derived, baseline, expected=None, fault=lambda _: None, **review_scope,
+):
+    """Reuse the guarded engine for an explicitly sealed, separately reviewed batch.
+
+    Defaults retain the original fixed 73-fact authorization. A new batch must
+    supply its exact review digest, field counts and unique fact count together.
+    No discovery, approval, maintenance or delivery is performed here.
+    """
+    validate_entries(entries, **review_scope)
+    executable = _with_parking_quotes(entries)
     return data.correction_engine(
         path,
-        entries,
+        executable,
         derived,
         baseline,
         expected,
         fault,
-        validator=validate_rule,
-        revalidator=lambda c: revalidate(c, entries),
-        required_change_count=73,
+        validator=_validate_executable,
+        revalidator=lambda c: revalidate(c, entries, **review_scope),
+        required_change_count=len(executable),
     )
